@@ -1,0 +1,537 @@
+#include "App.h"
+
+#include <algorithm>
+#include <cmath>
+#include <filesystem>
+
+namespace sueca {
+namespace {
+
+constexpr int Width = 1280;
+constexpr int Height = 800;
+constexpr Color Ink{11,23,22,255};
+constexpr Color Panel{20,37,34,255};
+constexpr Color Line{63,86,76,255};
+constexpr Color Ivory{251,239,218,255};
+constexpr Color Muted{171,194,179,255};
+constexpr Color Gold{234,183,105,255};
+constexpr Color DarkGold{126,91,52,255};
+constexpr Color Felt{25,84,66,255};
+constexpr Color Error{249,157,145,255};
+constexpr std::array<const char*,4> Suits{"Paus", "Ouros", "Copas", "Espadas"};
+constexpr std::array<Vector2,4> FourSeats{{{602,688},{939,388},{602,143},{197,388}}};
+constexpr std::array<Vector2,4> FourCenter{{{602,468},{686,378},{602,284},{518,378}}};
+
+constexpr std::array<Vector2,6> SixSeats{{
+    {602,688},{902,484},{902,260},{602,143},{302,260},{302,484}
+}};
+constexpr std::array<Vector2,6> SixCenter{{
+    {602,484},{696,431},{696,322},{602,269},{508,322},{508,431}
+}};
+
+Vector2 seatPosition(Rules rules, int relative) {
+    return rules.size == TableSize::Six ? SixSeats[relative] : FourSeats[relative];
+}
+
+Vector2 trickPosition(Rules rules, int relative) {
+    return rules.size == TableSize::Six ? SixCenter[relative] : FourCenter[relative];
+}
+
+const char* teamLabel(Rules rules) {
+    return rules.size == TableSize::Six ? "Trio" : "Dupla";
+}
+
+float interpolate(float a, float b, float amount) { return a + (b - a) * amount; }
+
+void fill(Rectangle area, Color color, float roundness = .18f) {
+    DrawRectangleRounded(area, roundness, 12, color);
+}
+
+void edge(Rectangle area, Color color, float roundness = .18f) {
+    DrawRectangleRoundedLines(area, roundness, 12, color);
+}
+
+void felt(int x, int y, float w, float h) {
+    DrawEllipse(x, y + 12, w + 8, h + 6, Fade(BLACK, .36f));
+    DrawEllipse(x, y, w, h, Color{57,39,29,255});
+    DrawEllipse(x, y - 2, w - 5, h - 5, DarkGold);
+    DrawEllipse(x, y, w - 10, h - 10, Color{89,60,38,255});
+    DrawEllipse(x, y, w - 18, h - 18, Color{15,52,43,255});
+    for (int i = 0; i < 30; ++i) {
+        Color green = ColorLerp(Color{17,62,50,255}, Felt, i / 29.0f);
+        DrawEllipse(x, y, w - 24 - i * 4.3f, h - 24 - i * 3.0f, green);
+    }
+    DrawEllipseLines(x, y, w - 31, h - 31, Fade(Gold, .35f));
+}
+
+std::string clipped(std::string label, Font font, float size, float limit) {
+    if (limit <= 0 || MeasureTextEx(font, label.c_str(), size, .3f).x <= limit) return label;
+    do {
+        std::size_t start = label.size() - 1;
+        while (start > 0 && (static_cast<unsigned char>(label[start]) & 0xc0) == 0x80) --start;
+        label.resize(start);
+    } while (!label.empty() && MeasureTextEx(font, (label + "…").c_str(), size, .3f).x > limit);
+    return label + "…";
+}
+
+Font loadFont(const char* path) {
+    std::vector<int> codepoints;
+    for (int cp = 32; cp <= 126; ++cp) codepoints.push_back(cp);
+    for (int cp = 160; cp <= 255; ++cp) codepoints.push_back(cp);
+    for (int cp : {0x2022, 0x2026}) codepoints.push_back(cp);
+    Font font = LoadFontEx(path, 64, codepoints.data(), static_cast<int>(codepoints.size()));
+    SetTextureFilter(font.texture, TEXTURE_FILTER_BILINEAR);
+    return font;
+}
+
+}
+
+App::App() {
+    networkReady = initializeNetwork();
+    canvas = LoadRenderTexture(Width, Height);
+    SetTextureFilter(canvas.texture, TEXTURE_FILTER_BILINEAR);
+    const auto assets = std::filesystem::path(GetApplicationDirectory()) / "assets";
+    regular = loadFont((assets / "fonts/NotoSans-Regular.ttf").string().c_str());
+    display = loadFont((assets / "fonts/NotoSerif-Bold.ttf").string().c_str());
+    for (int card = 0; card < 40; ++card) {
+        const std::string filename = std::string(1, "23456QJK7A"[rank(card)]) + "CDHS"[suit(card)] + ".png";
+        cards[card] = LoadTexture((assets / "cards" / filename).string().c_str());
+        SetTextureFilter(cards[card], TEXTURE_FILTER_BILINEAR);
+    }
+}
+
+App::~App() {
+    session.reset();
+    if (networkReady) shutdownNetwork();
+    for (auto texture : cards) if (texture.id) UnloadTexture(texture);
+    if (regular.texture.id != GetFontDefault().texture.id) UnloadFont(regular);
+    if (display.texture.id != GetFontDefault().texture.id) UnloadFont(display);
+    UnloadRenderTexture(canvas);
+}
+
+void App::text(const std::string& value, float x, float y, float size, Color color,
+               bool serif, float width) const {
+    const Font font = serif ? display : regular;
+    const std::string label = clipped(value, font, size, width);
+    DrawTextEx(font, label.c_str(), {x,y}, size, .3f, color);
+}
+
+bool App::button(Rectangle area, const std::string& label, bool primary, bool enabled) {
+    const bool hover = enabled && CheckCollisionPointRec(mouse, area);
+    const Color base = primary ? Gold : Panel;
+    fill(area, enabled ? (hover ? ColorLerp(base, WHITE, .13f) : base) : Ink);
+    edge(area, primary && enabled ? Gold : Line);
+    const float labelWidth = MeasureTextEx(regular, label.c_str(), 19, .3f).x;
+    text(label, area.x + std::max(10.0f, (area.width - labelWidth) / 2),
+         area.y + (area.height - 19) / 2, 19, !enabled ? Muted : primary ? Ink : Ivory,
+         false, area.width - 20);
+    return hover && clicked;
+}
+
+void App::field(Rectangle area, const char* label, std::string& value, int id) {
+    text(label, area.x, area.y - 26, 16, Muted);
+    fill(area, Ink);
+    edge(area, focus == id ? Gold : Line);
+    if (clicked && CheckCollisionPointRec(mouse, area)) focus = id;
+    if (focus == id) {
+        for (int code = GetCharPressed(); code > 0; code = GetCharPressed()) {
+            if (id == 1 && ((code >= 32 && code <= 126) || (code >= 160 && code <= 255)) && value.size() < 32) {
+                int bytes = 0;
+                const char* encoded = CodepointToUTF8(code, &bytes);
+                value.append(encoded, bytes);
+            } else if (id == 2 && ((code >= '0' && code <= '9') || code == '.') && value.size() < 15) {
+                value.push_back(static_cast<char>(code));
+            }
+        }
+        if (IsKeyPressed(KEY_BACKSPACE) && !value.empty()) {
+            std::size_t start = value.size() - 1;
+            while (start > 0 && (static_cast<unsigned char>(value[start]) & 0xc0) == 0x80) --start;
+            value.resize(start);
+        }
+    }
+    const std::string placeholder = id == 1 ? "Jogador" : "Ex.: 192.168.1.20";
+    text(value.empty() ? placeholder : value, area.x + 16, area.y + 14, 20,
+         value.empty() ? Muted : Ivory, false, area.width - 32);
+}
+
+void App::face(int card, Rectangle area, float rotation, Color tint) const {
+    const Texture2D texture = cards[card];
+    if (!texture.id) {
+        fill(area, Ivory);
+        text(std::string(1, "23456QJK7A"[rank(card)]) + "CDHS"[suit(card)], area.x + 6,
+             area.y + 5, 18, Ink);
+        return;
+    }
+    const Vector2 origin{area.width / 2, area.height / 2};
+    area.x += origin.x;
+    area.y += origin.y;
+    DrawTexturePro(texture, {0,0,static_cast<float>(texture.width),static_cast<float>(texture.height)},
+                   area, origin, rotation, tint);
+}
+
+void App::back(Rectangle area, float rotation) const {
+    const Vector2 origin{area.width / 2, area.height / 2};
+    area.x += origin.x;
+    area.y += origin.y;
+    DrawRectanglePro(area, origin, rotation, Ivory);
+    Rectangle inside{area.x, area.y, area.width - 4, area.height - 4};
+    DrawRectanglePro(inside, {inside.width / 2, inside.height / 2}, rotation, Color{109,48,44,255});
+    DrawPoly({area.x, area.y}, 4, std::min(area.width, area.height) * .24f, rotation, Gold);
+    DrawPoly({area.x, area.y}, 4, std::min(area.width, area.height) * .15f, rotation, Color{109,48,44,255});
+}
+
+void App::beginSession(Mode mode) {
+    session = std::make_unique<Session>(mode, name, ip, tableSize);
+    previousScores = {};
+    notices.clear();
+    noticeTime = 0;
+    screen = Screen::Table;
+    focus = 0;
+    cut = 19;
+    showCaptured = false;
+    animatedCards.fill(-1);
+    trickProgress.fill(0);
+    std::fill(std::begin(handLift), std::end(handLift), 0.0f);
+}
+
+void App::leave() {
+    session.reset();
+    screen = Screen::Menu;
+    focus = 0;
+}
+
+void App::chooseSize(float y) {
+    text("Lugares na mesa", 78, y - 25, 16, Muted);
+    if (button({78,y,249,44}, "4 jogadores", tableSize == TableSize::Four)) tableSize = TableSize::Four;
+    if (button({340,y,249,44}, "6 jogadores", tableSize == TableSize::Six)) tableSize = TableSize::Six;
+}
+
+void App::menu() {
+    const bool lan = screen == Screen::Lan;
+    DrawRectangleGradientH(0, 0, Width, Height, Ink, Color{14,48,39,255});
+    felt(1005, 403, 282, 312);
+    DrawLineEx({1005,184},{1005,621}, 1, Fade(Gold,.4f));
+    DrawLineEx({786,403},{1224,403}, 1, Fade(Gold,.4f));
+    DrawCircleLines(1005, 403, 173, Fade(Gold, .38f));
+    face(39, {847,286,172,250}, -18);
+    face(28, {1001,275,172,250}, 16);
+    face(6, {927,322,172,250}, -4);
+    DrawRectangle(73, 75, 45, 3, Gold);
+    text(lan ? "Jogo em rede" : "Sueca", 72, 94, lan ? 57 : 110, Ivory, true);
+    text(lan ? "Conecte-se pela rede local, Radmin ou ZeroTier." :
+         "Sueca regional para quatro ou seis jogadores", 78, lan ? 179 : 224, 22, Muted);
+
+    if (!lan) {
+        field({78,306,511,53}, "Nome do jogador", name, 1);
+        chooseSize(409);
+        if (button({78,480,511,57}, "Jogar com bots", true)) beginSession(Mode::Offline);
+        if (button({78,553,511,57}, "Jogar com pessoas", false, networkReady)) {
+            screen = Screen::Lan;
+            focus = 0;
+        }
+    } else {
+        chooseSize(257);
+        if (button({78,319,511,55}, "Criar mesa LAN", true)) beginSession(Mode::Host);
+        field({78,454,511,53}, "IPv4 do anfitrião", ip, 2);
+        if (button({78,523,511,55}, "Entrar na mesa", false, !ip.empty())) beginSession(Mode::Client);
+        if (button({78,598,150,45}, "Voltar")) leave();
+        text("Porta TCP 45321", 78, 667, 16, Muted);
+    }
+}
+
+void App::lobby() {
+    const View& v = session->state();
+    fill({330,127,620,546}, Panel, .06f);
+    edge({330,127,620,546}, Line, .06f);
+    text("Mesa LAN · " + std::to_string(v.rules.seats()) + " lugares", 372, 165, 46, Ivory, true);
+    const std::string status = session->status();
+    text(status.empty() ? "Passe o IPv4 da rede aos convidados." : status,
+         372, 230, 18, session->failed() ? Error : Muted, false, 540);
+    for (int i = 0; i < v.rules.seats(); ++i) {
+        const float y = 276.0f + i * 42;
+        fill({372,y,536,36}, Ink);
+        text(std::string(teamLabel(v.rules)) + " " + std::to_string(teamOf(i) + 1), 390, y + 8, 16, Gold);
+        const auto label = v.names[i].empty() ? "Lugar disponível" : v.names[i];
+        text(label, 490, y + 7, 18, v.names[i].empty() ? Muted : Ivory, false, 370);
+    }
+    if (button({372,550,255,48}, "Iniciar mesa", true, session->canStart())) session->start();
+    if (button({643,550,265,48}, "Voltar ao menu")) { leave(); return; }
+    text("Lugares livres são preenchidos por bots ao iniciar.", 372, 620, 16, Muted);
+}
+
+void App::opponents() {
+    const auto& v = session->state();
+    for (int relative = 1; relative < v.rules.seats(); ++relative) {
+        const int seat = (v.seat + relative) % v.rules.seats();
+        const Vector2 anchor = seatPosition(v.rules, relative);
+        const bool horizontal = relative == 2 || v.rules.size == TableSize::Six;
+        const bool active = v.turn == seat && v.phase != Phase::Trick && v.phase != Phase::Result;
+        const int count = v.counts[seat];
+        for (int i = 0; i < count; ++i) {
+            const float shift = (i - (count - 1) / 2.0f) * 13;
+            if (horizontal) back({anchor.x - 19 + shift, anchor.y + 41, 38,55});
+            else back({anchor.x - 19, anchor.y - 22 + shift,38,55}, 90);
+        }
+        const float x = anchor.x - 88;
+        const float y = horizontal ? anchor.y : anchor.y - 104;
+        fill({x,y,176,36}, active ? Gold : Panel);
+        edge({x,y,176,36}, active ? Gold : Line);
+        text(v.names[seat], x + 12, y + 8, 17, active ? Ink : Ivory, false, 122);
+        const Color teamColor = teamOf(seat) == teamOf(v.seat) ? Color{106,207,160,255} : Error;
+        DrawCircle(static_cast<int>(x + 156), static_cast<int>(y + 18), 5, teamColor);
+    }
+}
+
+void App::trick() {
+    const auto& v = session->state();
+    const int seats = v.rules.seats();
+    const auto relative = [&](int seat) { return (seat - v.seat + seats) % seats; };
+    std::array<int, MaxSeats> onTable;
+    onTable.fill(-1);
+    for (Play play : v.trick) onTable[relative(play.seat)] = play.card;
+    for (int i = 0; i < seats; ++i) {
+        const int card = onTable[i];
+        if (animatedCards[i] != card) {
+            animatedCards[i] = card;
+            trickProgress[i] = 0;
+        }
+        if (card < 0) continue;
+        trickProgress[i] = std::min(1.0f, trickProgress[i] + elapsed * 4.6f);
+        const float progress = 1 - std::pow(1 - trickProgress[i], 3);
+        const Vector2 from = seatPosition(v.rules, i);
+        const Vector2 to = trickPosition(v.rules, i);
+        const float x = interpolate(from.x, to.x, progress);
+        const float y = interpolate(from.y, to.y, progress);
+        const Rectangle area{x-33,y-48,66,96};
+        if ((v.phase == Phase::Trick || v.phase == Phase::Result) && v.winner >= 0 &&
+            relative(v.winner) == i) {
+            fill({area.x-4,area.y-4,area.width+8,area.height+8}, Gold, .12f);
+        }
+        face(card, area);
+    }
+}
+
+void App::hand() {
+    const auto& v = session->state();
+    if (v.hand.empty()) return;
+    constexpr float Spacing = 72;
+    const float first = seatPosition(v.rules, 0).x - (v.hand.size() - 1) * Spacing / 2 - 44;
+    int hovered = -1;
+    for (int i = static_cast<int>(v.hand.size()) - 1; i >= 0; --i) {
+        if (CheckCollisionPointRec(mouse, {first + i * Spacing, 629 - handLift[v.hand[i]], 88, 140})) {
+            hovered = i;
+            break;
+        }
+    }
+    for (int i = 0; i < static_cast<int>(v.hand.size()); ++i) {
+        const int card = v.hand[i];
+        const bool legal = std::find(v.legalCards.begin(), v.legalCards.end(), card) != v.legalCards.end();
+        handLift[card] = interpolate(handLift[card], hovered == i && !showCaptured ? 15.f : 0.f,
+                                  std::min(1.f, elapsed * 18));
+        Rectangle area{first + i * Spacing, 642 - handLift[card], 88, 128};
+        fill({area.x + 2, area.y + 5, 88, 129}, Fade(BLACK, .36f), .12f);
+        if (hovered == i && legal && !showCaptured) {
+            fill({area.x - 3,area.y - 3,94,134}, Gold, .12f);
+        }
+        const bool dim = v.turn == v.seat && v.phase == Phase::Play && !legal;
+        face(card, area, 0, dim ? Color{172,175,168,255} : WHITE);
+    }
+    if (hovered >= 0 && clicked && !showCaptured && v.phase == Phase::Play && v.turn == v.seat) {
+        session->submit(Action::Play, v.hand[hovered]);
+    }
+}
+
+void App::scoreboard() {
+    const auto& v = session->state();
+    fill({1038,147,217,516}, Panel, .08f);
+    edge({1038,147,217,516}, Line, .08f);
+    text("Placar", 1057, 165, 30, Ivory, true);
+    text("Partida " + std::to_string(v.round) + "  •  Vazas " +
+         std::to_string(v.completed) + "/" + std::to_string(v.rules.handSize()), 1057, 211, 15, Muted);
+    const int localTeam = teamOf(v.seat);
+    for (int i = 0; i < 2; ++i) {
+        const int team = (localTeam + i) % 2;
+        const auto& s = v.scores[team];
+        const float y = 254.0f + i * 162;
+        fill({1054,y,185,146}, Ink);
+        text(i == 0 ? (v.rules.size == TableSize::Six ? "Seu trio" : "Sua dupla") : "Adversários", 1066, y + 11, 16, Gold);
+        text(std::to_string(v.points[team]), 1066, y + 34, 33, Ivory, true);
+        text("pontos", 1134, y + 45, 14, Muted);
+        text("Toco " + std::to_string(s.toco) + "  Rela " + std::to_string(s.rela),
+             1066, y + 82, 15, Muted);
+        text("Limpa " + std::to_string(s.limpa) + "  •  " + std::to_string(s.total()) + " fichas",
+             1066, y + 109, 15, Muted);
+    }
+    text("Contadores de toco", 1057, 584, 15, Muted);
+    text(std::to_string(v.scores[localTeam].counters) + "/4   ×   " +
+         std::to_string(v.scores[1-localTeam].counters) + "/4", 1057, 610, 22, Ivory, true);
+}
+
+void App::phaseControls() {
+    const auto& v = session->state();
+    if (v.phase != Phase::Cut && v.phase != Phase::Trump) return;
+    fill({353,300,498,188}, Panel, .1f);
+    edge({353,300,498,188}, Line, .1f);
+    text(v.phase == Phase::Cut ? "Corte do baralho" : "Escolha do trunfo", 380, 320, 32, Ivory, true);
+    if (v.turn != v.seat) {
+        text("Aguardando " + v.names[v.turn], 380, 385, 21, Muted, false, 440);
+    } else if (v.phase == Phase::Cut) {
+        text("Cortar após " + std::to_string(cut) + " cartas", 380, 375, 18, Muted);
+        if (button({380,416,55,45}, "-", false, cut > 1)) --cut;
+        if (button({444,416,55,45}, "+", false, cut < v.rules.deckSize() - 1)) ++cut;
+        if (button({521,416,301,45}, "Cortar", true)) session->submit(Action::Cut, cut);
+    } else {
+        for (int i = 0; i < 4; ++i) {
+            if (button({375.0f + i * 116,410,110,53}, Suits[i], true)) {
+                session->submit(Action::Trump, i);
+                break;
+            }
+        }
+    }
+}
+
+void App::captured() {
+    const auto& v = session->state();
+    const auto& pile = v.captured;
+    const bool six = v.rules.size == TableSize::Six;
+    fill({310,152,581,508}, Panel, .06f);
+    edge({310,152,581,508}, Gold, .06f);
+    text(six ? "Monte do seu trio" : "Monte da sua dupla", 336, 176, 28, Ivory, true);
+    if (button({748,170,117,40}, "Fechar")) showCaptured = false;
+    if (pile.empty()) text("Sua equipe ainda não ganhou uma vaza.", 337, 255, 18, Muted);
+    for (std::size_t i = 0; i < pile.size(); ++i) {
+        face(pile[i], {336.0f + (i % 10) * 52, 236.0f + (i / 10) * 99, 49,71});
+    }
+}
+
+void App::result() {
+    const auto& v = session->state();
+    const bool closed = v.phase == Phase::Closed;
+    const int team = teamOf(v.seat);
+    const int ours = closed ? v.scores[team].total() : v.points[team];
+    const int theirs = closed ? v.scores[1-team].total() : v.points[1-team];
+    fill({328,261,548,294}, Panel, .09f);
+    edge({328,261,548,294}, Gold, .09f);
+    text(closed ? "Fim da mesa" : "Fim da partida", 359, 293, 35, Ivory, true);
+    text(ours == theirs ? "Empate" : ours > theirs ? "Sua equipe venceu" : "Os adversários venceram",
+         360, 355, 23, Gold);
+    text(std::to_string(ours) + " a " + std::to_string(theirs) + (closed ? " fichas" : " pontos"),
+         360, 396, 21, Muted);
+    if (closed) {
+        if (button({360,469,484,51}, "Voltar ao menu", true)) leave();
+    } else {
+        const int vote = v.votes[v.seat];
+        if (button({360,449,238,49}, "Continuar", vote != -1)) session->submit(Action::Continue);
+        if (button({610,449,234,49}, "Votar para encerrar", vote == -1)) session->submit(Action::End);
+        if (vote != 0) {
+            const auto ending = std::count(v.votes.begin(), v.votes.end(), -1);
+            const auto continuing = std::count(v.votes.begin(), v.votes.end(), 1);
+            text(std::to_string(continuing) + " para continuar  •  " +
+                 std::to_string(ending) + "/" + std::to_string(v.rules.closingVotes()) + " para encerrar", 360, 509, 15, Muted);
+        }
+    }
+}
+
+void App::table() {
+    const auto& v = session->state();
+    felt(602, 385, 431, 286);
+    DrawCircleLines(602, 378, 118, Fade(Gold, .33f));
+    DrawCircleLines(602, 378, 120, Fade(Gold, .16f));
+    text("Sueca", 28, 21, 36, Ivory, true);
+    text("Embaralha: " + v.names[v.dealer], 29, 72, 15, Muted, false, 300);
+    text(v.trump < 0 ? "Toco: " + v.names[(v.dealer + 1) % v.rules.seats()] :
+         std::string("Trunfo: ") + Suits[v.trump], 335, 33, 21, Gold, false, 290);
+    if (v.trump >= 0) face(v.trump * 10 + 9, {293,24,28,41});
+    if (button({1111,27,144,44}, "Sair da mesa")) { leave(); return; }
+    scoreboard();
+    opponents();
+    trick();
+    if (v.phase == Phase::Play || v.phase == Phase::Trick) {
+        std::string notice;
+        if (v.phase == Phase::Trick) {
+            notice = v.names[v.winner] + " ganhou a vaza";
+            if (v.relaTeam >= 0) notice += "  •  Rela";
+        } else if (v.turn == v.seat) {
+            notice = v.trick.empty() ? "Sua vez de puxar" :
+                std::string("Sua vez  •  Naipe puxado: ") + Suits[suit(v.trick.front().card)];
+        } else notice = "Vez de " + v.names[v.turn];
+        if (!session->status().empty()) notice = session->status();
+        fill({319,571,566,44}, Panel);
+        text(notice, 337, 582, 18, v.turn == v.seat ? Gold : Ivory, false, 529);
+    }
+    fill({24,674,202,100}, Panel);
+    text(v.names[v.seat], 40, 688, 18, Ivory, false, 170);
+    if (!showCaptured && button({39,720,171,40}, "Ver meu monte")) showCaptured = true;
+    // The hand sends clicks to the authoritative rules engine.
+    if (!showCaptured) hand();
+    if (!showCaptured) phaseControls();
+    if (!showCaptured && (v.phase == Phase::Result || v.phase == Phase::Closed)) result();
+    if (showCaptured) captured();
+    if (session) eventBanner();
+}
+
+void App::eventBanner() {
+    const auto& v = session->state();
+    for (int team = 0; team < 2; ++team) {
+        const auto& now = v.scores[team];
+        const auto& before = previousScores[team];
+        if (now.rela > before.rela) notices.push_back({"RELA!", team});
+        if (now.limpa > before.limpa) notices.push_back({"LIMPA!", team});
+        if (now.toco > before.toco) notices.push_back({"QUARTO TOCO!", team});
+    }
+    previousScores = v.scores;
+    if (notices.empty()) return;
+
+    constexpr float Duration = 2.25f;
+    noticeTime += elapsed;
+    if (noticeTime >= Duration) {
+        notices.pop_front();
+        noticeTime = 0;
+        return;
+    }
+    const auto& notice = notices.front();
+    const bool ours = teamOf(v.seat) == notice.team;
+    const Color accent = ours ? Gold : Error;
+    const float enter = std::min(1.f, noticeTime / .27f);
+    const float alpha = std::min(enter, (Duration - noticeTime) / .37f);
+    const float y = 68 - 27 * (1 - enter) * (1 - enter);
+    const Rectangle banner{387, y, 430, 71};
+    fill(banner, Fade(Panel, alpha), .23f);
+    edge(banner, Fade(accent, alpha), .23f);
+
+    const auto centerText = [&](const char* label, float row, float size, Color color, bool serif) {
+        const float width = MeasureTextEx(serif ? display : regular, label, size, .3f).x;
+        text(label, 602 - width / 2, y + row, size, Fade(color, alpha), serif);
+    };
+    centerText(notice.title, 4, 31, accent, true);
+    centerText(ours ? "Sua equipe ganhou uma ficha" : "Os adversários ganharam uma ficha",
+               43, 16, Ivory, false);
+}
+
+void App::frame() {
+    elapsed = GetFrameTime();
+    const float scale = std::min(GetScreenWidth() / static_cast<float>(Width),
+                                 GetScreenHeight() / static_cast<float>(Height));
+    if (scale <= 0) return;
+    const float x = (GetScreenWidth() - Width * scale) / 2;
+    const float y = (GetScreenHeight() - Height * scale) / 2;
+    const Vector2 screenMouse = GetMousePosition();
+    mouse = {(screenMouse.x - x) / scale, (screenMouse.y - y) / scale};
+    clicked = IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+    if (session) session->update(elapsed);
+
+    BeginTextureMode(canvas);
+    ClearBackground(Ink);
+    if (screen != Screen::Table) menu();
+    else if (session->failed() || session->state().phase == Phase::Lobby) lobby();
+    else table();
+    EndTextureMode();
+
+    BeginDrawing();
+    ClearBackground(Ink);
+    DrawTexturePro(canvas.texture, {0,0,Width,-Height}, {x,y,Width*scale,Height*scale},
+                   {0,0}, 0, WHITE);
+    EndDrawing();
+}
+
+}

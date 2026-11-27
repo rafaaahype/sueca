@@ -1,0 +1,30 @@
+# Sueca regional
+
+Jogo de quatro lugares em duplas ou seis lugares em dois trios, com mesa em Raylib e as regras regionais descritas na skill do projeto.
+
+## Compilar e executar
+
+O projeto usa C++17, Raylib, GNU Make e `pkg-config`. Com essas dependências instaladas e o Raylib visível em `pkg-config --modversion raylib`, execute na raiz do projeto:
+
+```sh
+make
+./build/sueca
+make test
+```
+
+No Windows, use o terminal MSYS2 com GCC, Make, pkg-config e Raylib no mesmo ambiente. Execute `./build/sueca.exe` após compilar. Para copiar a compilação para outro computador, mantenha a pasta `assets` ao lado do executável e inclua as DLLs exigidas pelo seu build, se houver.
+
+## Como jogar
+
+- Digite seu nome e escolha **4 jogadores** ou **6 jogadores**. **Jogar com bots** preenche os demais lugares. Os bots são sorteados de uma lista de 13 nomes a cada mesa, sem repetição entre os bots da mesma mesa.
+- Na mesa de seis lugares, os trios ocupam assentos alternados. Retiram-se os quatro 2, deixando 36 cartas. A distribuição em dois giros de três cartas dá seis cartas a cada jogador. São seis vazas de seis cartas, com 120 pontos em disputa.
+- Para jogar em LAN, conecte todos os computadores à mesma rede física ou virtual. O anfitrião escolhe **Jogar com pessoas**, seleciona o tamanho e clica em **Criar mesa LAN**. Os demais escolhem **Entrar na mesa** e informam o IPv4 do anfitrião na rede compartilhada. Todos devem usar a mesma versão do jogo. O anfitrião precisa permitir conexões de entrada na porta TCP **45321** no firewall.
+- Aguarde os nomes aparecerem antes de iniciar a mesa. Lugares vagos são preenchidos por bots. Um bot também assume o lugar de um convidado que desconectar durante a partida.
+- O jogador do toco escolhe onde cortar e depois seleciona o trunfo. Clique em uma carta quando for sua vez. O jogo valida a obrigação de assistir ao naipe.
+- **Ver meu monte** mostra as cartas capturadas pela sua equipe. Rela, limpa e ficha de quarto toco exibem um aviso animado para todos na mesa enquanto o jogo segue.
+- Ao fim da partida, vote para continuar ou encerrar. A mesa exige maioria de votos para encerrar (três votos na mesa de quatro ou quatro votos na mesa de seis). Com bots, eles acompanham a decisão de encerrar quando todos os humanos votam pelo encerramento e votam para continuar quando algum humano prefere jogar mais.
+
+## Créditos
+
+- As 40 faces das cartas vêm do [Vector Playing Cards](https://github.com/notpeter/Vector-Playing-Cards), baseado no baralho de domínio público de Byron Knoll. As imagens foram convertidas de SVG para PNG.
+- As fontes Noto Sans e Noto Serif são distribuídas com a [licença incluída](assets/fonts/LICENSE).

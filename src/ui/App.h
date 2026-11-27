@@ -1,0 +1,69 @@
+#pragma once
+
+#include "../net/Session.h"
+#include <raylib.h>
+#include <deque>
+#include <memory>
+
+namespace sueca {
+
+class App {
+public:
+    App();
+    ~App();
+    void frame();
+
+private:
+    enum class Screen { Menu, Lan, Table };
+    void menu();
+    void lobby();
+    void table();
+    void scoreboard();
+    void captured();
+    void phaseControls();
+    void opponents();
+    void trick();
+    void hand();
+    void result();
+    void chooseSize(float y);
+    void eventBanner();
+    void beginSession(Mode mode);
+    void leave();
+    void text(const std::string& value, float x, float y, float size, Color color,
+              bool serif = false, float width = 0) const;
+    bool button(Rectangle area, const std::string& label, bool primary = false,
+                bool enabled = true);
+    void field(Rectangle area, const char* label, std::string& value, int id);
+    void face(int card, Rectangle area, float rotation = 0, Color tint = WHITE) const;
+    void back(Rectangle area, float rotation = 0) const;
+
+    struct Notice {
+        const char* title;
+        int team;
+    };
+
+    Screen screen = Screen::Menu;
+    std::unique_ptr<Session> session;
+    RenderTexture2D canvas{};
+    Font regular{};
+    Font display{};
+    std::array<Texture2D, 40> cards{};
+    std::string name;
+    std::string ip;
+    TableSize tableSize = TableSize::Four;
+    std::array<Score, 2> previousScores{};
+    std::deque<Notice> notices;
+    float noticeTime = 0;
+    int focus = 0;
+    int cut = 19;
+    bool showCaptured = false;
+    bool clicked = false;
+    Vector2 mouse{};
+    float elapsed = 0;
+    float handLift[40]{};
+    std::array<float, MaxSeats> trickProgress{};
+    std::array<int, MaxSeats> animatedCards{};
+    bool networkReady = false;
+};
+
+}

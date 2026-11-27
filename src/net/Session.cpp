@@ -1,0 +1,316 @@
+#include "Session.h"
+#include "../ai/Bot.h"
+
+#include <algorithm>
+#include <iomanip>
+#include <sstream>
+
+namespace sueca {
+namespace {
+
+constexpr int Protocol = 2;
+constexpr std::array<const char*, 13> BotNames{
+    "Giovanna", "Almir", "Luis", "Luis Felipe", "Tereza", "Biró", "Gabriel",
+    "Rafael", "Daniel", "Henrique", "Baixinha", "Rosinha", "Kevilly"
+};
+
+bool validName(const std::string& name) {
+    return !name.empty() && name.size() <= 48 &&
+        name.find_first_not_of(' ') != std::string::npos &&
+        std::none_of(name.begin(), name.end(), [](unsigned char c) { return c < 32 || c == 127; });
+}
+
+std::string encode(const View& v) {
+    std::ostringstream out;
+    out << "S " << Protocol << ' ' << v.rules.seats() << ' ' << static_cast<int>(v.phase) << ' ' << v.seat << ' '
+        << v.dealer << ' ' << v.turn << ' ' << v.trump << ' ' << v.round << ' '
+        << v.completed << ' ' << v.winner << ' ' << v.relaTeam;
+    for (int team = 0; team < 2; ++team) {
+        const auto& score = v.scores[team];
+        out << ' ' << v.points[team] << ' ' << score.counters << ' ' << score.toco
+            << ' ' << score.rela << ' ' << score.limpa;
+    }
+    for (int seat = 0; seat < v.rules.seats(); ++seat) {
+        out << ' ' << std::quoted(v.names[seat]) << ' ' << v.counts[seat] << ' ' << v.votes[seat];
+    }
+    for (const auto* cards : {&v.hand, &v.legalCards, &v.captured}) {
+        out << ' ' << cards->size();
+        for (int card : *cards) out << ' ' << card;
+    }
+    out << ' ' << v.trick.size();
+    for (Play play : v.trick) out << ' ' << play.seat << ' ' << play.card;
+    return out.str();
+}
+
+bool readRange(std::istream& in, int& value, int min, int max) {
+    return (in >> value) && value >= min && value <= max;
+}
+
+bool decode(std::istream& in, View& v) {
+    int protocol, seats, phase;
+    if (!readRange(in, protocol, Protocol, Protocol) ||
+        !(in >> seats) || (seats != 4 && seats != 6)) return false;
+    v.rules.size = static_cast<TableSize>(seats);
+    if (!readRange(in, phase, 0, static_cast<int>(Phase::Closed)) ||
+        !readRange(in, v.seat, 0, seats - 1) || !readRange(in, v.dealer, 0, seats - 1) ||
+        !readRange(in, v.turn, 0, seats - 1) || !readRange(in, v.trump, -1, 3) ||
+        !readRange(in, v.round, 0, 1000000) || !readRange(in, v.completed, 0, v.rules.handSize()) ||
+        !readRange(in, v.winner, -1, seats - 1) || !readRange(in, v.relaTeam, -1, 1)) return false;
+    v.phase = static_cast<Phase>(phase);
+    for (int team = 0; team < 2; ++team) {
+        auto& score = v.scores[team];
+        if (!readRange(in, v.points[team], 0, 120) || !readRange(in, score.counters, 0, 3) ||
+            !readRange(in, score.toco, 0, v.round) || !readRange(in, score.rela, 0, v.round) ||
+            !readRange(in, score.limpa, 0, v.round)) return false;
+    }
+    for (int seat = 0; seat < v.rules.seats(); ++seat) {
+        if (!(in >> std::quoted(v.names[seat])) ||
+            (!v.names[seat].empty() && !validName(v.names[seat])) ||
+            !readRange(in, v.counts[seat], 0, v.rules.handSize()) ||
+            !readRange(in, v.votes[seat], -1, 1)) return false;
+    }
+    for (auto* cards : {&v.hand, &v.legalCards, &v.captured}) {
+        int count;
+        if (!readRange(in, count, 0, cards == &v.captured ? v.rules.deckSize() : v.rules.handSize())) return false;
+        for (int i = 0; i < count; ++i) {
+            int card;
+            if (!readRange(in, card, 0, 39)) return false;
+            cards->push_back(card);
+        }
+    }
+    int count;
+    if (!readRange(in, count, 0, seats)) return false;
+    for (int i = 0; i < count; ++i) {
+        Play play{};
+        if (!readRange(in, play.seat, 0, seats - 1) || !readRange(in, play.card, 0, 39)) return false;
+        v.trick.push_back(play);
+    }
+    if (v.phase == Phase::Trick && (v.winner < 0 || v.trick.size() != static_cast<std::size_t>(seats))) return false;
+    if ((v.phase == Phase::Play || v.phase == Phase::Trick) && v.trump < 0) return false;
+    return (in >> std::ws).eof();
+}
+
+}
+
+Session::Session(Mode selected, const std::string& name, const std::string& ip, TableSize size)
+    : mode(selected), game(std::random_device{}(), size),
+      availableBotNames(BotNames.begin(), BotNames.end()) {
+    if (mode != Mode::Client) {
+        std::mt19937 random(std::random_device{}());
+        std::shuffle(availableBotNames.begin(), availableBotNames.end(), random);
+    }
+    const std::string player = validName(name) ? name : "Jogador";
+    names[0] = player;
+    if (mode == Mode::Offline) {
+        start();
+    } else if (mode == Mode::Host) {
+        failure = !listener.listen(Port);
+        if (failure) message = "Não foi possível abrir a porta TCP 45321.";
+        publish();
+    } else {
+        failure = !server.connect(ip, Port);
+        if (failure) {
+            message = "Não foi possível conectar. Confira o endereço IPv4.";
+        } else {
+            std::ostringstream hello;
+            hello << "H " << Protocol << ' ' << std::quoted(player);
+            server.queue(hello.str());
+            message = "Conectando à mesa…";
+        }
+    }
+}
+
+bool Session::canStart() const {
+    if (failure || mode == Mode::Client || game.phase != Phase::Lobby) return false;
+    for (int seat = 1; seat < game.rules.seats(); ++seat) {
+        if (peers[seat].open() && names[seat].empty()) return false;
+    }
+    return true;
+}
+
+void Session::start() {
+    if (!canStart()) return;
+    listener.close();
+    for (int seat = 1; seat < game.rules.seats(); ++seat) {
+        if (names[seat].empty()) addBot(seat);
+    }
+    game.start();
+    advanceClock();
+    publish();
+}
+
+void Session::addBot(int seat) {
+    names[seat] = availableBotNames.back();
+    availableBotNames.pop_back();
+    bots[seat] = true;
+}
+
+View Session::makeView(int seat) const {
+    View v;
+    v.rules = game.rules;
+    v.phase = game.phase;
+    v.seat = seat;
+    v.dealer = game.dealer;
+    v.turn = game.turn;
+    v.trump = game.trump;
+    v.round = game.round;
+    v.completed = game.completed;
+    v.winner = game.winner;
+    v.relaTeam = game.relaTeam;
+    v.points = game.points;
+    v.scores = game.scores;
+    v.names = names;
+    v.votes = game.votes;
+    v.hand = game.hands[seat];
+    v.captured = game.captured[seat % 2];
+    v.trick = game.trick;
+    for (int i = 0; i < game.rules.seats(); ++i) v.counts[i] = static_cast<int>(game.hands[i].size());
+    for (int card : v.hand) {
+        if (game.legal(seat, card)) v.legalCards.push_back(card);
+    }
+    return v;
+}
+
+void Session::publish() {
+    view = makeView(0);
+    for (int seat = 1; seat < game.rules.seats(); ++seat) {
+        if (peers[seat].open() && !names[seat].empty()) peers[seat].queue(encode(makeView(seat)));
+    }
+}
+
+void Session::advanceClock() {
+    clock = game.phase == Phase::Trick ? 1.5f : 0.55f;
+}
+
+bool Session::apply(int seat, Action action, int value) {
+    if (!game.act(seat, action, value)) return false;
+    if (game.phase == Phase::Result && seat == 0 && mode == Mode::Offline) {
+        for (int bot = 1; bot < game.rules.seats() && game.phase == Phase::Result; ++bot) {
+            game.act(bot, action);
+        }
+    }
+    advanceClock();
+    publish();
+    return true;
+}
+
+void Session::submit(Action action, int value) {
+    message.clear();
+    if (mode != Mode::Client) {
+        if (!apply(0, action, value)) {
+            message = action == Action::Play ? "Você precisa assistir ao naipe, se tiver." : "Ação indisponível.";
+        }
+        return;
+    }
+    if (!receivedView || failure) return;
+    std::ostringstream out;
+    out << "A " << view.round << ' ' << static_cast<int>(view.phase) << ' ' << view.completed
+        << ' ' << view.trick.size() << ' ' << static_cast<int>(action) << ' ' << value;
+    server.queue(out.str());
+}
+
+void Session::receive(int seat, const std::string& line) {
+    std::istringstream in(line);
+    char kind;
+    if (!(in >> kind)) return;
+    if (names[seat].empty()) {
+        int protocol;
+        std::string name;
+        if (kind != 'H' || !(in >> protocol >> std::quoted(name)) || protocol != Protocol ||
+            !validName(name) || !(in >> std::ws).eof()) {
+            peers[seat].close();
+            return;
+        }
+        names[seat] = name;
+        publish();
+        return;
+    }
+    int round, phase, completed, trickSize, action, value;
+    if (kind != 'A' || !(in >> round >> phase >> completed >> trickSize) ||
+        !readRange(in, action, 0, static_cast<int>(Action::End)) || !(in >> value) ||
+        !(in >> std::ws).eof()) return;
+    if (round != game.round || phase != static_cast<int>(game.phase) ||
+        completed != game.completed || trickSize != static_cast<int>(game.trick.size())) return;
+    if (!apply(seat, static_cast<Action>(action), value)) peers[seat].queue("E");
+}
+
+void Session::update(float elapsed) {
+    if (failure) return;
+    if (mode == Mode::Client) {
+        waiting += elapsed;
+        for (const auto& line : server.pump()) {
+            std::istringstream in(line);
+            char kind;
+            if (!(in >> kind)) continue;
+            View next;
+            if (kind == 'S' && decode(in, next)) {
+                view = std::move(next);
+                receivedView = true;
+                message.clear();
+            } else if (kind == 'E') {
+                message = "Jogada recusada. Confira o naipe da vaza.";
+            }
+        }
+        if (!server.open() || (!receivedView && waiting >= 8)) {
+            failure = true;
+            server.close();
+            message = receivedView ? "O anfitrião encerrou a conexão." :
+                "Mesa indisponível. Confira o IP, a rede e a porta TCP 45321.";
+        }
+        return;
+    }
+
+    if (game.phase == Phase::Lobby) {
+        for (int seat = 1; seat < game.rules.seats(); ++seat) {
+            if (peers[seat].open()) continue;
+            auto incoming = listener.accept();
+            if (!incoming.open()) break;
+            peers[seat] = std::move(incoming);
+            peerWait[seat] = 0;
+        }
+    }
+    for (int seat = 1; seat < game.rules.seats(); ++seat) {
+        for (const auto& line : peers[seat].pump()) {
+            if (!peers[seat].open()) break;
+            receive(seat, line);
+        }
+        if (peers[seat].open() && names[seat].empty()) {
+            peerWait[seat] += elapsed;
+            if (peerWait[seat] >= 5) peers[seat].close();
+        }
+        if (mode == Mode::Host && !peers[seat].open() && !names[seat].empty() && !bots[seat]) {
+            if (game.phase == Phase::Lobby) names[seat].clear();
+            else addBot(seat);
+            publish();
+        }
+    }
+
+    clock -= elapsed;
+    if (clock > 0) return;
+    if (game.phase == Phase::Trick) {
+        game.resolve();
+        advanceClock();
+        publish();
+    } else if (game.phase == Phase::Result && mode == Mode::Host) {
+        const bool everyHumanVoted = [&] {
+            for (int seat = 0; seat < game.rules.seats(); ++seat) {
+                if (!bots[seat] && game.votes[seat] == 0) return false;
+            }
+            return true;
+        }();
+        if (everyHumanVoted) {
+            const bool allHumansWantEnd = std::count(game.votes.begin(), game.votes.end(), 1) == 0;
+            for (int seat = 1; seat < game.rules.seats() && game.phase == Phase::Result; ++seat) {
+                if (bots[seat] && game.votes[seat] == 0) {
+                    apply(seat, allHumansWantEnd ? Action::End : Action::Continue, 0);
+                }
+            }
+        }
+    } else if (bots[game.turn]) {
+        if (game.phase == Phase::Cut) apply(game.turn, Action::Cut, 19);
+        else if (game.phase == Phase::Trump) apply(game.turn, Action::Trump, (game.round + game.turn) % 4);
+        else if (game.phase == Phase::Play) apply(game.turn, Action::Play, botCard(game));
+    }
+}
+
+}
