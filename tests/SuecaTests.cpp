@@ -129,6 +129,19 @@ void suecaBotDecisions() {
               "Bots avaliam cartas públicas e a própria mão sem consultar mãos escondidas");
     }
 
+    game.phase = Phase::Play;
+    game.turn = 1;
+    game.hands[1] = {8, 12};
+    game.trick = {{0, 9}};
+    check(forcedSeven(game, 1, 8), "Sete seco é obrigatório ao assistir ao naipe");
+    game.hands[1].push_back(5);
+    check(!forcedSeven(game, 1, 8), "Outra carta do naipe permite guardar o sete");
+    game.hands[1].pop_back();
+    game.trick = {{0, 24}};
+    check(!forcedSeven(game, 1, 8), "Descartar um sete seco é opcional");
+    game.trick.clear();
+    check(!forcedSeven(game, 1, 8), "Abrir com sete seco é opcional");
+
     game.phase = Phase::Trick;
     game.winner = 1;
     game.trick = {{0, 28}, {1, 29}, {2, 8}, {3, 18}, {4, 21}, {5, 31}};

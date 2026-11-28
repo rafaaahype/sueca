@@ -192,16 +192,17 @@ void Session::publish() {
 }
 
 void Session::advanceClock() {
-    clock = game.phase == Phase::Trick ? 1.5f : 0.55f;
+    clock = game.phase == Phase::Trick ? 1.75f : 0.75f;
 }
 
 bool Session::apply(int seat, Action action, int value) {
+    const bool forced = action == Action::Play && forcedSeven(game, seat, value);
     if (!game.act(seat, action, value)) return false;
     if (action == Action::Play) {
-        botPlayed[seat] = bots[seat];
+        botForcedSeven[seat] = bots[seat] && forced;
         if (game.phase == Phase::Trick) {
             for (int caught : sevenCaughtByAce(game)) {
-                if (botPlayed[caught]) broadcastChat(caught, "Era seco");
+                if (botForcedSeven[caught]) broadcastChat(caught, "Era seco");
             }
         }
     }
@@ -278,6 +279,28 @@ void Session::announceBotQuips() {
             broadcastChat(speakers[pick(botRandom)], quip.text);
         }
     }
+}
+
+void Session::chooseBotTrump(int seat) {
+    constexpr int Hearts = 2;
+    constexpr int Spades = 3;
+    const auto& name = names[seat];
+    const int trump = name == "Henrique" || name == "Pedro" ? Spades : (game.round + seat) % 4;
+
+    if (name == "Pedro") {
+        for (int other = 0; other < game.rules.seats(); ++other) {
+            if (bots[other] && names[other] == "Luis") {
+                if (std::bernoulli_distribution(0.5)(botRandom)) {
+                    broadcastChat(other, "Vai mudar o trunfo?");
+                    broadcastChat(seat, "Não");
+                }
+                break;
+            }
+        }
+    }
+
+    if (apply(seat, Action::Trump, trump) && name == "Gabriel" && trump == Hearts)
+        broadcastChat(seat, "Copas me toca");
 }
 
 void Session::receive(int seat, const std::string& line) {
@@ -394,7 +417,7 @@ void Session::update(float elapsed) {
         }
     } else if (bots[game.turn]) {
         if (game.phase == Phase::Cut) apply(game.turn, Action::Cut, 19);
-        else if (game.phase == Phase::Trump) apply(game.turn, Action::Trump, (game.round + game.turn) % 4);
+        else if (game.phase == Phase::Trump) chooseBotTrump(game.turn);
         else if (game.phase == Phase::Play) apply(game.turn, Action::Play, botCard(game, difficulties[game.turn], botRandom));
     }
 }

@@ -63,6 +63,7 @@ private:
     void addChat(ChatMessage entry);
     void broadcastChat(int seat, const std::string& text);
     void announceBotQuips();
+    void chooseBotTrump(int seat);
     View makeView(int seat) const;
     void receive(int seat, const std::string& line);
     void advanceClock();
@@ -79,7 +80,7 @@ private:
     std::array<bool, MaxSeats> bots{};
     std::array<std::string, MaxSeats> botNames;
     std::array<Difficulty, MaxSeats> difficulties;
-    std::array<bool, MaxSeats> botPlayed{};
+    std::array<bool, MaxSeats> botForcedSeven{};
     std::mt19937 botRandom{std::random_device{}()};
     std::deque<ChatMessage> chatHistory;
     std::string message;

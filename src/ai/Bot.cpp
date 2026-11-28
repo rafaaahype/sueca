@@ -275,6 +275,13 @@ int botCard(const Game& game, Difficulty difficulty, std::mt19937& random) {
     });
 }
 
+bool forcedSeven(const Game& game, int seat, int card) {
+    if (game.trick.empty() || rank(card) != 8 || suit(card) != suit(game.trick.front().card) ||
+        !game.legal(seat, card)) return false;
+    const auto& hand = game.hands[seat];
+    return std::count_if(hand.begin(), hand.end(), [card](int held) { return suit(held) == suit(card); }) == 1;
+}
+
 std::vector<int> sevenCaughtByAce(const Game& game) {
     std::vector<int> caught;
     if (game.phase != Phase::Trick) return caught;
