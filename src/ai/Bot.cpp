@@ -30,4 +30,19 @@ int botCard(const Game& game) {
     return selected;
 }
 
+std::vector<BotQuip> botQuips(const Game& game) {
+    if (game.phase != Phase::Result || game.points[0] == game.points[1]) return {};
+    const int losingTeam = game.points[0] < game.points[1] ? 0 : 1;
+    const int losingPoints = game.points[losingTeam];
+    const auto lostTricks = game.captured[losingTeam].size() / game.rules.seats();
+    std::vector<BotQuip> quips;
+    if (losingPoints * 2 <= game.points[1 - losingTeam]) {
+        quips.push_back({1 - losingTeam, "Conte indo e voltando pra vê se dá os pontos"});
+    }
+    if (losingPoints > 0 && lostTricks >= 1 && lostTricks <= 2) {
+        quips.push_back({losingTeam, "Com uma mão dessas eu dou mesa limpa"});
+    }
+    return quips;
+}
+
 }

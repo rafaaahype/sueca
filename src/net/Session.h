@@ -2,6 +2,7 @@
 
 #include "Tcp.h"
 #include "../core/Game.h"
+#include <deque>
 #include <string>
 
 namespace sueca {
@@ -28,6 +29,13 @@ struct View {
     std::vector<Play> trick;
 };
 
+constexpr std::size_t ChatMessageLimit = 240;
+
+struct ChatMessage {
+    std::string sender;
+    std::string text;
+};
+
 enum class Mode { Offline, Host, Client };
 
 class Session {
@@ -37,6 +45,9 @@ public:
     void update(float elapsed);
     void start();
     void submit(Action action, int value = 0);
+    bool sendChat(const std::string& text);
+    bool chatEnabled() const;
+    const std::deque<ChatMessage>& chat() const { return chatHistory; }
     const View& state() const { return view; }
     const std::string& status() const { return message; }
     bool failed() const { return failure; }
@@ -45,6 +56,9 @@ public:
 private:
     void publish();
     void addBot(int seat);
+    void addChat(ChatMessage entry);
+    void broadcastChat(int seat, const std::string& text);
+    void announceBotQuips();
     View makeView(int seat) const;
     void receive(int seat, const std::string& line);
     void advanceClock();
@@ -60,6 +74,8 @@ private:
     std::array<std::string, MaxSeats> names;
     std::array<bool, MaxSeats> bots{};
     std::vector<std::string> availableBotNames;
+    std::mt19937 botRandom{std::random_device{}()};
+    std::deque<ChatMessage> chatHistory;
     std::string message;
     float clock = 0;
     float waiting = 0;

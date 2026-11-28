@@ -9,6 +9,7 @@ namespace {
 
 constexpr int Width = 1280;
 constexpr int Height = 800;
+constexpr int ChatFontSize = 19;
 constexpr Color Ink{11,23,22,255};
 constexpr Color Panel{20,37,34,255};
 constexpr Color Line{63,86,76,255};
@@ -23,7 +24,7 @@ constexpr std::array<Vector2,4> FourSeats{{{602,688},{939,388},{602,143},{197,38
 constexpr std::array<Vector2,4> FourCenter{{{602,468},{686,378},{602,284},{518,378}}};
 
 constexpr std::array<Vector2,6> SixSeats{{
-    {602,688},{902,484},{902,260},{602,143},{302,260},{302,484}
+    {602,688},{902,484},{902,260},{602,143},{302,260},{333,484}
 }};
 constexpr std::array<Vector2,6> SixCenter{{
     {602,484},{696,431},{696,322},{602,269},{508,322},{508,431}
@@ -74,12 +75,35 @@ std::string clipped(std::string label, Font font, float size, float limit) {
     return label + "…";
 }
 
-Font loadFont(const char* path) {
+std::vector<std::string> wrapChat(const std::string& message, Font font, float width, float firstWidth) {
+    std::vector<std::string> rows;
+    std::size_t start = 0;
+    while (start < message.size()) {
+        const float available = rows.empty() ? firstWidth : width;
+        std::size_t end = start;
+        std::size_t space = std::string::npos;
+        while (end < message.size()) {
+            int bytes = 0;
+            GetCodepointNext(message.c_str() + end, &bytes);
+            const auto next = end + std::max(1, bytes);
+            const auto line = message.substr(start, next - start);
+            if (end > start && MeasureTextEx(font, line.c_str(), ChatFontSize, .3f).x > available) break;
+            if (message[end] == ' ') space = end;
+            end = next;
+        }
+        if (end < message.size() && space != std::string::npos && space > start) end = space;
+        rows.push_back(message.substr(start, end - start));
+        start = message.find_first_not_of(' ', end);
+    }
+    return rows;
+}
+
+Font loadFont(const char* path, int pixelSize = 64) {
     std::vector<int> codepoints;
     for (int cp = 32; cp <= 126; ++cp) codepoints.push_back(cp);
     for (int cp = 160; cp <= 255; ++cp) codepoints.push_back(cp);
     for (int cp : {0x2022, 0x2026}) codepoints.push_back(cp);
-    Font font = LoadFontEx(path, 64, codepoints.data(), static_cast<int>(codepoints.size()));
+    Font font = LoadFontEx(path, pixelSize, codepoints.data(), static_cast<int>(codepoints.size()));
     SetTextureFilter(font.texture, TEXTURE_FILTER_BILINEAR);
     return font;
 }
@@ -92,6 +116,7 @@ App::App() {
     SetTextureFilter(canvas.texture, TEXTURE_FILTER_BILINEAR);
     const auto assets = std::filesystem::path(GetApplicationDirectory()) / "assets";
     regular = loadFont((assets / "fonts/NotoSans-Regular.ttf").string().c_str());
+    chatFont = loadFont((assets / "fonts/NotoSans-Regular.ttf").string().c_str(), ChatFontSize);
     display = loadFont((assets / "fonts/NotoSerif-Bold.ttf").string().c_str());
     for (int card = 0; card < 40; ++card) {
         const std::string filename = std::string(1, "23456QJK7A"[rank(card)]) + "CDHS"[suit(card)] + ".png";
@@ -105,6 +130,7 @@ App::~App() {
     if (networkReady) shutdownNetwork();
     for (auto texture : cards) if (texture.id) UnloadTexture(texture);
     if (regular.texture.id != GetFontDefault().texture.id) UnloadFont(regular);
+    if (chatFont.texture.id != GetFontDefault().texture.id) UnloadFont(chatFont);
     if (display.texture.id != GetFontDefault().texture.id) UnloadFont(display);
     UnloadRenderTexture(canvas);
 }
@@ -182,6 +208,9 @@ void App::back(Rectangle area, float rotation) const {
 
 void App::beginSession(Mode mode) {
     session = std::make_unique<Session>(mode, name, ip, tableSize);
+    chatDraft.clear();
+    chatFocused = false;
+    chatScroll = 0;
     previousScores = {};
     notices.clear();
     noticeTime = 0;
@@ -314,7 +343,7 @@ void App::trick() {
 void App::hand() {
     const auto& v = session->state();
     if (v.hand.empty()) return;
-    constexpr float Spacing = 72;
+    constexpr float Spacing = 60;
     const float first = seatPosition(v.rules, 0).x - (v.hand.size() - 1) * Spacing / 2 - 44;
     int hovered = -1;
     for (int i = static_cast<int>(v.hand.size()) - 1; i >= 0; --i) {
@@ -459,15 +488,100 @@ void App::table() {
         fill({319,571,566,44}, Panel);
         text(notice, 337, 582, 18, v.turn == v.seat ? Gold : Ivory, false, 529);
     }
-    fill({24,674,202,100}, Panel);
-    text(v.names[v.seat], 40, 688, 18, Ivory, false, 170);
-    if (!showCaptured && button({39,720,171,40}, "Ver meu monte")) showCaptured = true;
+    if (!showCaptured && button({1038,678,217,44}, "Ver meu monte")) showCaptured = true;
+    text(v.names[v.seat], 1056, 736, 17, Ivory, false, 180);
     // The hand sends clicks to the authoritative rules engine.
     if (!showCaptured) hand();
     if (!showCaptured) phaseControls();
     if (!showCaptured && (v.phase == Phase::Result || v.phase == Phase::Closed)) result();
     if (showCaptured) captured();
-    if (session) eventBanner();
+    if (session) {
+        chatPanel();
+        eventBanner();
+    }
+}
+
+void App::chatPanel() {
+    constexpr Rectangle panel{8,540,268,252};
+    constexpr Rectangle input{8,748,268,44};
+    constexpr float left = 19;
+    constexpr float lineWidth = 242;
+    constexpr Color senderColor{130,198,225,255};
+    const bool enter = IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER);
+    if (clicked) chatFocused = CheckCollisionPointRec(mouse, input);
+    const bool submit = chatFocused && enter;
+    if (enter) chatFocused = true;
+    if (chatFocused) {
+        for (int code = GetCharPressed(); code > 0; code = GetCharPressed()) {
+            if ((code < 32 || code > 126) && (code < 160 || code > 255)) continue;
+            int bytes = 0;
+            const char* encoded = CodepointToUTF8(code, &bytes);
+            if (chatDraft.size() + bytes <= ChatMessageLimit) chatDraft.append(encoded, bytes);
+        }
+        if (IsKeyPressed(KEY_BACKSPACE) && !chatDraft.empty()) {
+            std::size_t start = chatDraft.size() - 1;
+            while (start > 0 && (static_cast<unsigned char>(chatDraft[start]) & 0xc0) == 0x80) --start;
+            chatDraft.resize(start);
+        }
+        if (IsKeyPressed(KEY_ESCAPE)) chatFocused = false;
+        if (submit && session->sendChat(chatDraft)) {
+            chatDraft.clear();
+            chatScroll = 0;
+        }
+    }
+
+    const auto chatText = [&](const std::string& value, float x, float y, Color color) {
+        DrawTextEx(chatFont, value.c_str(), {std::round(x), std::round(y)}, ChatFontSize, .3f, color);
+    };
+    fill(panel, Fade(Ink, .90f), .08f);
+    chatText("Chat", left, 550, Muted);
+    if (CheckCollisionPointRec(mouse, panel)) {
+        chatScroll = std::max(0, chatScroll + 2 * static_cast<int>(GetMouseWheelMove()));
+    }
+
+    struct Row {
+        std::string sender;
+        std::string line;
+        float indent;
+    };
+    std::vector<Row> rows;
+    for (const auto& entry : session->chat()) {
+        std::string prefix = clipped(entry.sender, chatFont, ChatFontSize, 128) + ": ";
+        const float indent = MeasureTextEx(chatFont, prefix.c_str(), ChatFontSize, .3f).x;
+        auto wrapped = wrapChat(entry.text, chatFont, lineWidth, lineWidth - indent);
+        rows.push_back({std::move(prefix), std::move(wrapped.front()), indent});
+        for (std::size_t i = 1; i < wrapped.size(); ++i) {
+            rows.push_back({{}, std::move(wrapped[i]), 0});
+        }
+    }
+    constexpr int visible = 8;
+    const int count = static_cast<int>(rows.size());
+    const int maxScroll = std::max(0, count - visible);
+    chatScroll = std::min(chatScroll, maxScroll);
+    const int end = count - chatScroll;
+    const int first = std::max(0, end - visible);
+    for (int i = first; i < end; ++i) {
+        const auto& row = rows[i];
+        const float y = 575 + (i - first) * 21;
+        chatText(row.sender, left, y, senderColor);
+        chatText(row.line, left + row.indent, y, Ivory);
+    }
+    if (maxScroll > 0) {
+        const float height = std::max(12.f, 168.f * visible / count);
+        const float progress = 1.f - static_cast<float>(chatScroll) / maxScroll;
+        fill({268, 575 + (168 - height) * progress, 3, height}, Fade(Gold, .76f), .8f);
+    }
+
+    fill(input, chatFocused ? Panel : Ink, .13f);
+    edge(input, chatFocused ? Gold : Line, .13f);
+    std::size_t start = 0;
+    while (MeasureTextEx(chatFont, chatDraft.c_str() + start, ChatFontSize, .3f).x > lineWidth) {
+        int bytes = 0;
+        GetCodepointNext(chatDraft.c_str() + start, &bytes);
+        start += std::max(1, bytes);
+    }
+    chatText(chatDraft.empty() ? "Enter para conversar" : chatDraft.substr(start), left, 760,
+         chatDraft.empty() ? Muted : Ivory);
 }
 
 void App::eventBanner() {

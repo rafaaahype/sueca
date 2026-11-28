@@ -83,6 +83,29 @@ void rules() {
     }
 }
 
+void quips() {
+    Game game(1, TableSize::Six);
+    game.phase = Phase::Result;
+    game.points = {92, 28};
+    game.captured[1].resize(12);
+    auto lines = botQuips(game);
+    check(lines.size() == 2, "As duas provocações aparecem quando ambas as condições valem");
+    check(lines[0].team == 0 && std::string(lines[0].text) == "Conte indo e voltando pra vê se dá os pontos", "Frase da derrota");
+    check(lines[1].team == 1 && std::string(lines[1].text) == "Com uma mão dessas eu dou mesa limpa", "Frase de quase limpa");
+    std::swap(game.points[0], game.points[1]);
+    std::swap(game.captured[0], game.captured[1]);
+    const auto reversed = botQuips(game);
+    check(reversed.size() == 2 && reversed[0].team == 1 && reversed[1].team == 0,
+          "A fala sobre mesa limpa pertence à equipe perdedora em ambos os assentos");
+    std::swap(game.captured[0], game.captured[1]);
+    game.points = {80, 40};
+    check(botQuips(game).size() == 2, "Dobrar para empatar ainda não vence");
+    game.points = {120, 0};
+    check(botQuips(game).size() == 1, "Uma limpa de verdade não dispara a segunda frase");
+    game.points = {60, 60};
+    check(botQuips(game).empty(), "Empate sem provocação");
+}
+
 void sixPlayerRules() {
     Game game(42, TableSize::Six);
     game.start();
@@ -115,11 +138,14 @@ void sixPlayerRules() {
     check(game.phase == Phase::Result, "Três de seis não encerram a mesa");
     check(game.act(3, Action::End) && game.phase == Phase::Closed, "Quatro de seis encerram a mesa");
 
-    const std::array<std::string, 13> allowed{
+    const std::array<std::string, 15> allowed{
         "Giovanna", "Almir", "Luis", "Luis Felipe", "Tereza", "Biró", "Gabriel",
-        "Rafael", "Daniel", "Henrique", "Baixinha", "Rosinha", "Kevilly"
+        "Rafael", "Daniel", "Henrique", "Baixinha", "Rosinha", "Kevilly", "Pedro", "Vilma"
     };
     Session offline(Mode::Offline, "Jogador", "", TableSize::Six);
+    check(offline.sendChat("Olá, bots!"), "Chat aceita mensagens sem conexão");
+    check(offline.chat().size() == 1 && offline.chat().back().sender == "Jogador" &&
+          offline.chat().back().text == "Olá, bots!", "Mensagem offline aparece no histórico local");
     const auto& names = offline.state().names;
     for (auto name = names.begin() + 1; name != names.end(); ++name) {
         check(std::find(allowed.begin(), allowed.end(), *name) != allowed.end(), "Nome da lista");
@@ -145,7 +171,21 @@ void lan(TableSize size) {
         check(!guest->failed() && guest->state().seat > 0 && guest->state().rules.size == size, "Cliente entrou e recebeu seu assento");
     }
     check(host.canStart() && !host.state().names[rules.seats() - 1].empty(), "Lobby completo");
+    check(!host.sendChat("No lobby"), "Chat abre com a partida");
     host.start();
+    for (int i = 0; i < 10; ++i) cycle();
+    const std::string guestText = "Olá, \"turma\"!";
+    check(!host.sendChat("  ") && !host.sendChat("uma\nlinha"), "Chat rejeita mensagens inválidas");
+    check(!host.sendChat(std::string(ChatMessageLimit + 1, 'a')), "Chat limita o tamanho");
+    check(host.sendChat("Bem-vindos!") && guests.back()->sendChat(guestText), "Chat nos dois sentidos");
+    for (int i = 0; i < 30; ++i) cycle();
+    check(host.chat().size() == 2 && host.chat().back().text == guestText, "Anfitrião recebeu a mensagem");
+    for (const auto& guest : guests) {
+        check(guest->chat().size() == 2 && guest->chat().front().sender == "Anfitrião" &&
+              guest->chat().back().text == guestText &&
+              guest->chat().back().sender == host.state().names[guests.back()->state().seat],
+              "Todos recebem as mensagens na ordem e com o nome do assento");
+    }
     const auto player = [&](int seat) -> Session& {
         if (seat == 0) return host;
         for (auto& guest : guests) if (guest && guest->state().seat == seat) return *guest;
@@ -202,6 +242,7 @@ void lan(TableSize size) {
 
 int main(int argc, char** argv) {
     rules();
+    quips();
     sixPlayerRules();
     if (argc < 2 || std::string(argv[1]) != "--rules-only") {
         check(initializeNetwork(), "Rede inicializada");

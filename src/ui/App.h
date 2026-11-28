@@ -27,6 +27,7 @@ private:
     void result();
     void chooseSize(float y);
     void eventBanner();
+    void chatPanel();
     void beginSession(Mode mode);
     void leave();
     void text(const std::string& value, float x, float y, float size, Color color,
@@ -46,10 +47,14 @@ private:
     std::unique_ptr<Session> session;
     RenderTexture2D canvas{};
     Font regular{};
+    Font chatFont{};
     Font display{};
     std::array<Texture2D, 40> cards{};
     std::string name;
     std::string ip;
+    std::string chatDraft;
+    int chatScroll = 0;
+    bool chatFocused = false;
     TableSize tableSize = TableSize::Four;
     std::array<Score, 2> previousScores{};
     std::deque<Notice> notices;

@@ -8,17 +8,18 @@
 namespace sueca {
 namespace {
 
-constexpr int Protocol = 2;
-constexpr std::array<const char*, 13> BotNames{
+constexpr int Protocol = 3;
+constexpr std::array<const char*, 15> BotNames{
     "Giovanna", "Almir", "Luis", "Luis Felipe", "Tereza", "Biró", "Gabriel",
-    "Rafael", "Daniel", "Henrique", "Baixinha", "Rosinha", "Kevilly"
+    "Rafael", "Daniel", "Henrique", "Baixinha", "Rosinha", "Kevilly", "Pedro", "Vilma"
 };
 
-bool validName(const std::string& name) {
-    return !name.empty() && name.size() <= 48 &&
-        name.find_first_not_of(' ') != std::string::npos &&
-        std::none_of(name.begin(), name.end(), [](unsigned char c) { return c < 32 || c == 127; });
+bool validText(const std::string& text, std::size_t limit) {
+    return text.size() <= limit && text.find_first_not_of(' ') != std::string::npos &&
+        std::none_of(text.begin(), text.end(), [](unsigned char c) { return c < 32 || c == 127; });
 }
+
+bool validName(const std::string& name) { return validText(name, 48); }
 
 std::string encode(const View& v) {
     std::ostringstream out;
@@ -96,8 +97,7 @@ Session::Session(Mode selected, const std::string& name, const std::string& ip, 
     : mode(selected), game(std::random_device{}(), size),
       availableBotNames(BotNames.begin(), BotNames.end()) {
     if (mode != Mode::Client) {
-        std::mt19937 random(std::random_device{}());
-        std::shuffle(availableBotNames.begin(), availableBotNames.end(), random);
+        std::shuffle(availableBotNames.begin(), availableBotNames.end(), botRandom);
     }
     const std::string player = validName(name) ? name : "Jogador";
     names[0] = player;
@@ -209,6 +209,56 @@ void Session::submit(Action action, int value) {
     server.queue(out.str());
 }
 
+bool Session::chatEnabled() const {
+    return !failure && view.phase != Phase::Lobby;
+}
+
+bool Session::sendChat(const std::string& text) {
+    if (!chatEnabled() || !validText(text, ChatMessageLimit)) return false;
+    if (mode != Mode::Client) {
+        broadcastChat(0, text);
+        return true;
+    }
+    std::ostringstream out;
+    out << "C " << std::quoted(text);
+    return server.queue(out.str());
+}
+
+void Session::addChat(ChatMessage entry) {
+    constexpr std::size_t HistoryLimit = 48;
+    if (chatHistory.size() == HistoryLimit) chatHistory.pop_front();
+    chatHistory.push_back(std::move(entry));
+}
+
+void Session::broadcastChat(int seat, const std::string& text) {
+    ChatMessage entry{names[seat], text};
+    if (mode == Mode::Host) {
+        std::ostringstream out;
+        out << "C " << std::quoted(entry.sender) << ' ' << std::quoted(entry.text);
+        const std::string line = out.str();
+        for (int guest = 1; guest < game.rules.seats(); ++guest) {
+            if (peers[guest].open() && !names[guest].empty()) peers[guest].queue(line);
+        }
+    }
+    addChat(std::move(entry));
+}
+
+void Session::announceBotQuips() {
+    for (const auto& quip : botQuips(game)) {
+        std::vector<int> speakers;
+        for (int seat = quip.team; seat < game.rules.seats(); seat += 2) {
+            const auto& name = names[seat];
+            if (bots[seat] && (name == "Gabriel" || name == "Daniel" || name == "Henrique")) {
+                speakers.push_back(seat);
+            }
+        }
+        if (!speakers.empty()) {
+            std::uniform_int_distribution<std::size_t> pick(0, speakers.size() - 1);
+            broadcastChat(speakers[pick(botRandom)], quip.text);
+        }
+    }
+}
+
 void Session::receive(int seat, const std::string& line) {
     std::istringstream in(line);
     char kind;
@@ -223,6 +273,14 @@ void Session::receive(int seat, const std::string& line) {
         }
         names[seat] = name;
         publish();
+        return;
+    }
+    if (kind == 'C') {
+        std::string text;
+        if (game.phase != Phase::Lobby && (in >> std::quoted(text)) &&
+            (in >> std::ws).eof() && validText(text, ChatMessageLimit)) {
+            broadcastChat(seat, text);
+        }
         return;
     }
     int round, phase, completed, trickSize, action, value;
@@ -247,6 +305,12 @@ void Session::update(float elapsed) {
                 view = std::move(next);
                 receivedView = true;
                 message.clear();
+            } else if (kind == 'C') {
+                ChatMessage entry;
+                if ((in >> std::quoted(entry.sender) >> std::quoted(entry.text)) && (in >> std::ws).eof() &&
+                    validName(entry.sender) && validText(entry.text, ChatMessageLimit)) {
+                    addChat(std::move(entry));
+                }
             } else if (kind == 'E') {
                 message = "Jogada recusada. Confira o naipe da vaza.";
             }
@@ -291,6 +355,7 @@ void Session::update(float elapsed) {
         game.resolve();
         advanceClock();
         publish();
+        if (game.phase == Phase::Result) announceBotQuips();
     } else if (game.phase == Phase::Result && mode == Mode::Host) {
         const bool everyHumanVoted = [&] {
             for (int seat = 0; seat < game.rules.seats(); ++seat) {
