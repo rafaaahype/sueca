@@ -1,4 +1,6 @@
 #include "../src/ai/Bot.h"
+#include "../src/ai/QuintoBot.h"
+#include "../src/net/QuintoSession.h"
 #include "../src/net/Session.h"
 
 #include <algorithm>
@@ -238,17 +240,210 @@ void lan(TableSize size) {
     check(host.state().names[disconnected] != originalName && !host.state().names[disconnected].empty(), "Desconexão é coberta por um bot");
 }
 
+void quintoRules() {
+    using QPhase = quinto::Phase;
+    using QAction = quinto::Action;
+    check(quinto::effectiveSuit(quinto::Espadia, 1) == 1 &&
+          quinto::effectiveSuit(quinto::Basto, 2) == 2, "Espadia e Basto são trunfos fixos");
+    for (int trump = 0; trump < 4; ++trump) {
+        const int mania = trump * 10 + (trump == 0 || trump == 3 ? 0 : 8);
+        check(quinto::strength(quinto::Espadia, trump) > quinto::strength(mania, trump) &&
+              quinto::strength(mania, trump) > quinto::strength(quinto::Basto, trump) &&
+              quinto::strength(quinto::Basto, trump) > quinto::strength(trump * 10 + 7, trump),
+              "Hierarquia dos três trunfos maiores");
+    }
+    check(quinto::trickWinner({{0,28},{1,27},{2,26},{3,25},{4,17}}, 3) == 1,
+          "Rei vence vaza de naipe comum");
+
+    int ties = 0, payouts = 0, solos = 0, calls = 0;
+    for (unsigned seed = 0; seed < 72; ++seed) {
+        quinto::Game game(seed);
+        game.start();
+        for (int round = 0; round < 5; ++round) {
+            auto v = game.view(0);
+            const int previousPot = v.postoroca;
+            const auto previousScores = v.scores;
+            check(v.turn == (v.dealer + 1) % quinto::Seats, "Mão corta depois do Pé");
+            check(!game.act(v.dealer, QAction::Cut, 12) && !game.act(v.turn, QAction::Cut, 40),
+                  "Corte valida assento e posição");
+            check(game.act(v.turn, QAction::Cut, 12), "Mão corta");
+            std::array<int, 40> owners{};
+            std::array<bool, 40> seen{};
+            for (int seat = 0; seat < quinto::Seats; ++seat) {
+                const auto hand = game.view(seat).hand;
+                check(hand.size() == 8, "Quinto distribui oito cartas por jogador");
+                for (int card : hand) {
+                    check(!seen[card], "Cada carta é distribuída uma vez");
+                    seen[card] = true;
+                    owners[card] = seat;
+                }
+            }
+            for (int step = 0; step < 90; ++step) {
+                v = game.view(game.view(0).turn);
+                if (v.phase == QPhase::Result) break;
+                if (v.phase == QPhase::Trick) {
+                    game.resolve();
+                    continue;
+                }
+                auto decision = quinto::decide(v);
+                if (v.phase == QPhase::Solo)
+                    decision.action = seed % 3 == 0 ? QAction::Beat : QAction::Pass;
+                if (v.phase == QPhase::Call) {
+                    for (int card : v.hand) check(!game.act(v.seat, QAction::Call, card), "Não chama a própria carta");
+                    if (v.seat != v.dealer || v.postoroca > 0)
+                        check(!game.act(v.seat, QAction::Call, quinto::Espadia), "Chamada restrita da Espadia");
+                }
+                check(game.act(v.seat, decision.action, decision.value), "Bot usa ação legal do Quinto");
+                if (v.phase == QPhase::Call) {
+                    ++calls;
+                    const int partner = owners[decision.value];
+                    for (int viewer = 0; viewer < quinto::Seats; ++viewer) {
+                        const auto opening = game.view(viewer);
+                        check(opening.phase == QPhase::Play && opening.trick.empty(),
+                              "A chamada define as equipes antes da primeira vaza");
+                        for (int seat = 0; seat < quinto::Seats; ++seat) {
+                            const auto expected = seat == partner || seat == v.seat ?
+                                quinto::Allegiance::Attack : quinto::Allegiance::Defense;
+                            check(opening.teams[seat] == expected, "Todos veem os dois times após a chamada");
+                        }
+                    }
+                }
+                if (v.phase == QPhase::Trump && v.solo) {
+                    ++solos;
+                    const auto opening = game.view(v.seat);
+                    check(opening.turn == v.seat && !opening.legal.empty(), "Quem bate abre a primeira vaza");
+                    for (int seat = 0; seat < quinto::Seats; ++seat)
+                        check(opening.teams[seat] == (seat == v.seat ?
+                              quinto::Allegiance::Attack : quinto::Allegiance::Defense),
+                              "Batida revela a equipe de cada assento antes da primeira vaza");
+                    for (int card : opening.legal)
+                        check(quinto::effectiveSuit(card, opening.trump) == opening.trump, "Batida sai de trunfo");
+                }
+            }
+            v = game.view(0);
+            check(v.phase == QPhase::Result && v.completed == 8 &&
+                  v.capturedCounts[0] + v.capturedCounts[1] == 40, "Oito vazas e quarenta cartas no resultado");
+            check(std::accumulate(v.scores.begin(), v.scores.end(), v.postoroca) == 250,
+                  "Saldos e postoroca conservam os 250 pontos");
+            if (v.capturedCounts[0] == 20) {
+                ++ties;
+                check(v.postoroca == previousPot + 10, "Empate acumula dez pontos");
+                for (int seat = 0; seat < quinto::Seats; ++seat) {
+                    const int penalty = v.teams[seat] == quinto::Allegiance::Attack ? (v.solo ? 10 : 5) : 0;
+                    check(v.scores[seat] == previousScores[seat] - penalty, "Só o ataque paga o empate");
+                }
+            } else {
+                payouts += previousPot > 0;
+                check(v.postoroca == 0, "Vitória distribui a postoroca");
+                const bool attackWon = v.capturedCounts[0] > 20;
+                const bool sweep = v.capturedCounts[0] % 40 == 0;
+                const auto winningTeam = attackWon ? quinto::Allegiance::Attack : quinto::Allegiance::Defense;
+                std::vector<int> winners;
+                for (int seat = 0; seat < quinto::Seats; ++seat)
+                    if (v.teams[seat] == winningTeam) winners.push_back(seat);
+                std::array<int, quinto::Seats> bonus{};
+                for (int seat : winners) bonus[seat] = previousPot / static_cast<int>(winners.size());
+                int remainder = previousPot % static_cast<int>(winners.size());
+                std::array<bool, quinto::Seats> extra{};
+                for (int power = 13; power >= 0 && remainder; --power) {
+                    for (int card = 0; card < 40 && remainder; ++card) {
+                        const int seat = owners[card];
+                        if (v.teams[seat] != winningTeam || extra[seat] ||
+                            quinto::effectiveSuit(card, v.trump) != v.trump ||
+                            quinto::strength(card, v.trump) != power) continue;
+                        ++bonus[seat];
+                        extra[seat] = true;
+                        --remainder;
+                    }
+                }
+                for (int seat : winners) {
+                    if (remainder == 0) break;
+                    if (extra[seat]) continue;
+                    ++bonus[seat];
+                    --remainder;
+                }
+                for (int seat = 0; seat < quinto::Seats; ++seat) {
+                    int delta = sweep ? -6 : v.solo ? -5 : -3;
+                    if (seat == v.caller) delta = v.solo ? (sweep ? 24 : 20) : (sweep ? 9 : 5);
+                    else if (v.teams[seat] == quinto::Allegiance::Attack) delta = sweep ? 9 : 4;
+                    check(v.scores[seat] == previousScores[seat] + (attackWon ? delta : -delta) + bonus[seat],
+                          "Transferência da partida e resto da postoroca por trunfo");
+                }
+            }
+            const auto vote = round == 4 ? QAction::End : QAction::Continue;
+            check(game.act(0, vote) && !game.act(0, vote) && game.act(2, vote) && game.act(4, vote),
+                  "Votos de três assentos distintos decidem");
+            const auto next = game.view(0);
+            if (round == 4) check(next.phase == QPhase::Closed, "Maioria encerra a mesa");
+            else check(next.phase == QPhase::Cut && next.dealer == (v.dealer + 1) % quinto::Seats,
+                       "Pé gira em sentido anti-horário");
+        }
+    }
+    check(ties && payouts && solos && calls, "Simulação cobre empates, postoroca, solo e parceria");
+}
+
+void quintoOnline() {
+    using QPhase = quinto::Phase;
+    using QAction = quinto::Action;
+    quinto::Session host(Mode::Host, "Anfitrião");
+    auto guest = std::make_unique<quinto::Session>(Mode::Client, "Convidado", "127.0.0.1");
+    check(!host.failed() && !guest->failed(), "Quinto abre a porta separada e conecta convidado");
+    const auto cycle = [&] {
+        host.update(1.f);
+        if (guest) guest->update(.01f);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    };
+    for (int i = 0; i < 200 && guest->names()[1].empty(); ++i) cycle();
+    check(guest->names()[1] == "Convidado" && guest->state().seat == 1, "Lobby Quinto atribui assento");
+    host.start();
+    for (int i = 0; i < 2000 && guest->state().phase != QPhase::Result; ++i) {
+        cycle();
+        for (quinto::Session* player : {&host, guest.get()}) {
+            const auto& v = player->state();
+            if (v.phase < QPhase::Cut || v.phase > QPhase::Play || v.turn != v.seat) continue;
+            const auto decision = quinto::decide(v);
+            player->act(decision.action, decision.value);
+        }
+    }
+    check(host.state().phase == QPhase::Result && guest->state().phase == QPhase::Result &&
+          guest->state().scores == host.state().scores && guest->state().capturedCounts == host.state().capturedCounts,
+          "Mesa online com bots sincroniza resultado");
+    const auto& local = host.state();
+    const auto& remote = guest->state();
+    if (local.teams[0] == remote.teams[1]) {
+        check(local.captured == remote.captured, "A mesma equipe consulta o mesmo monte");
+    } else {
+        for (int card : remote.captured)
+            check(std::find(local.captured.begin(), local.captured.end(), card) == local.captured.end(),
+                  "O convidado recebe apenas o monte da própria equipe");
+    }
+    guest.reset();
+    for (int i = 0; i < 100 && host.names()[1] == "Convidado"; ++i) cycle();
+    const std::array<std::string, 8> pool{"Gabriel", "Daniel", "Baixinha", "Pedro", "Almir", "Tereza", "Biró", "Dedé"};
+    for (int seat = 1; seat < quinto::Seats; ++seat) {
+        const auto& bot = host.names()[seat];
+        check(std::find(pool.begin(), pool.end(), bot) != pool.end(), "Bots do Quinto usam a lista sorteada");
+        check(std::count(host.names().begin() + 1, host.names().end(), bot) == 1,
+              "Os nomes dos bots são distintos, inclusive após desconexão");
+    }
+    host.act(QAction::End);
+    for (int i = 0; i < 10; ++i) cycle();
+    check(host.state().phase == QPhase::Closed, "Voto do anfitrião e dos bots encerra a mesa");
+}
+
 }
 
 int main(int argc, char** argv) {
     rules();
     quips();
     sixPlayerRules();
+    quintoRules();
     if (argc < 2 || std::string(argv[1]) != "--rules-only") {
         check(initializeNetwork(), "Rede inicializada");
         lan(TableSize::Four);
         lan(TableSize::Six);
+        quintoOnline();
         shutdownNetwork();
     }
-    std::cout << "Testes da Sueca concluídos.\n";
+    std::cout << "Testes da Sueca e do Quinto concluídos.\n";
 }

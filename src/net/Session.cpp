@@ -9,9 +9,9 @@ namespace sueca {
 namespace {
 
 constexpr int Protocol = 3;
-constexpr std::array<const char*, 15> BotNames{
+constexpr std::array<const char*, 16> BotNames{
     "Giovanna", "Almir", "Luis", "Luis Felipe", "Tereza", "Biró", "Gabriel",
-    "Rafael", "Daniel", "Henrique", "Baixinha", "Rosinha", "Kevilly", "Pedro", "Vilma"
+    "Rafael", "Daniel", "Henrique", "Baixinha", "Rosinha", "Kevilly", "Pedro", "Vilma", "Dedé"
 };
 
 bool validText(const std::string& text, std::size_t limit) {

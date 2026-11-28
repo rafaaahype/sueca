@@ -16,7 +16,7 @@ No Windows, use o terminal MSYS2 com GCC, Make, pkg-config e Raylib no mesmo amb
 
 ## Como jogar
 
-- Digite seu nome e escolha **4 jogadores** ou **6 jogadores**. **Jogar com bots** preenche os demais lugares. Os bots são sorteados de uma lista de 15 nomes a cada mesa, sem repetição entre os bots da mesma mesa.
+- Digite seu nome e escolha **4 jogadores** ou **6 jogadores**. **Jogar com bots** preenche os demais lugares. Os bots são sorteados de uma lista de 16 nomes a cada mesa, sem repetição entre os bots da mesma mesa.
 - Na mesa de seis lugares, os trios ocupam assentos alternados. Retiram-se os quatro 2, deixando 36 cartas. A distribuição em dois giros de três cartas dá seis cartas a cada jogador. São seis vazas de seis cartas, com 120 pontos em disputa.
 - Para jogar em LAN, conecte todos os computadores à mesma rede física ou virtual. O anfitrião escolhe **Jogar com pessoas**, seleciona o tamanho e clica em **Criar mesa LAN**. Os demais escolhem **Entrar na mesa** e informam o IPv4 do anfitrião na rede compartilhada. Todos devem usar a mesma versão do jogo. O anfitrião precisa permitir conexões de entrada na porta TCP **45321** no firewall.
 - Aguarde os nomes aparecerem antes de iniciar a mesa. Lugares vagos são preenchidos por bots. Um bot também assume o lugar de um convidado que desconectar durante a partida.
@@ -24,6 +24,14 @@ No Windows, use o terminal MSYS2 com GCC, Make, pkg-config e Raylib no mesmo amb
 - O **Chat** fica no canto inferior esquerdo nas mesas LAN e contra bots. Clique no campo ou aperte Enter para começar a digitar. Aperte Enter para enviar. Use a roda do mouse sobre o chat para percorrer o histórico. Gabriel, Daniel e Henrique podem provocar se estiverem na equipe vencedora e dobrar os pontos da equipe perdedora ainda não for suficiente para vencê-la. A frase sobre mesa limpa só sai de um desses bots na equipe perdedora quando ela escapa da limpa com uma ou duas vazas.
 - **Ver meu monte**, abaixo do placar, mostra as cartas capturadas pela sua equipe. Rela, limpa e ficha de quarto toco exibem um aviso animado para todos na mesa enquanto o jogo segue.
 - Ao fim da partida, vote para continuar ou encerrar. A mesa exige maioria de votos para encerrar (três votos na mesa de quatro ou quatro votos na mesa de seis). Com bots, eles acompanham a decisão de encerrar quando todos os humanos votam pelo encerramento e votam para continuar quando algum humano prefere jogar mais.
+
+## Quinto
+
+Selecione **Quinto · 5 jogadores** no menu principal. Em **Jogar com 4 bots**, você joga sozinho com quatro lugares controlados pelo computador.
+
+Em **Jogar online**, alguém cria a mesa e os convidados entram com o IPv4 do anfitrião. Use uma rede local, uma VPN compartilhada ou um IPv4 público com encaminhamento da porta **TCP 45322** para o computador anfitrião. Libere a porta no firewall do anfitrião. Lugares vazios e jogadores desconectados são assumidos por bots.
+
+Cada jogador começa com 50 pontos. Depois do corte, todos têm a chance de **bater** e jogar solo. Se todos passarem, quem definir o trunfo chama um Rei de outro naipe ou, nas condições permitidas ao Pé, a Espadia. As equipes são reveladas e identificadas por cores assim que a chamada é confirmada, antes da primeira vaza. Vence a partida a equipe que captura mais cartas nas oito vazas. Os empates alimentam a **postoroca**, distribuída aos vencedores na próxima partida sem empate. Três votos encerram a mesa e o maior saldo individual determina o vencedor.
 
 ## Créditos
 

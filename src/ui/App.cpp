@@ -127,6 +127,7 @@ App::App() {
 
 App::~App() {
     session.reset();
+    quintoSession.reset();
     if (networkReady) shutdownNetwork();
     for (auto texture : cards) if (texture.id) UnloadTexture(texture);
     if (regular.texture.id != GetFontDefault().texture.id) UnloadFont(regular);
@@ -225,6 +226,7 @@ void App::beginSession(Mode mode) {
 
 void App::leave() {
     session.reset();
+    quintoSession.reset();
     screen = Screen::Menu;
     focus = 0;
 }
@@ -256,6 +258,10 @@ void App::menu() {
         if (button({78,480,511,57}, "Jogar com bots", true)) beginSession(Mode::Offline);
         if (button({78,553,511,57}, "Jogar com pessoas", false, networkReady)) {
             screen = Screen::Lan;
+            focus = 0;
+        }
+        if (button({78,635,511,56}, "Quinto · 5 jogadores")) {
+            screen = Screen::QuintoMenu;
             focus = 0;
         }
     } else {
@@ -633,10 +639,13 @@ void App::frame() {
     mouse = {(screenMouse.x - x) / scale, (screenMouse.y - y) / scale};
     clicked = IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
     if (session) session->update(elapsed);
+    if (quintoSession) quintoSession->update(elapsed);
 
     BeginTextureMode(canvas);
     ClearBackground(Ink);
-    if (screen != Screen::Table) menu();
+    if (screen == Screen::QuintoMenu || screen == Screen::QuintoOnline) quintoMenu();
+    else if (screen == Screen::QuintoTable) quintoTable();
+    else if (screen != Screen::Table) menu();
     else if (session->failed() || session->state().phase == Phase::Lobby) lobby();
     else table();
     EndTextureMode();

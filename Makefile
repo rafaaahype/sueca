@@ -1,8 +1,8 @@
 CXX ?= c++
 CXXFLAGS ?= -O2
 FLAGS := -std=c++17 -Wall -Wextra -Wpedantic
-CORE := src/core/Game.cpp src/ai/Bot.cpp src/net/Tcp.cpp src/net/Session.cpp
-UI := src/ui/App.cpp src/main.cpp
+CORE := src/core/Game.cpp src/ai/Bot.cpp src/net/Tcp.cpp src/net/Session.cpp src/core/Quinto.cpp src/ai/QuintoBot.cpp src/net/QuintoSession.cpp
+UI := src/ui/App.cpp src/ui/QuintoScreen.cpp src/main.cpp
 HEADERS := $(wildcard src/*/*.h)
 ASSETS := $(wildcard assets/cards/* assets/fonts/*)
 ifeq ($(OS),Windows_NT)

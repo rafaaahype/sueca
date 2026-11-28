@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../net/Session.h"
+#include "../net/QuintoSession.h"
 #include <raylib.h>
 #include <deque>
 #include <memory>
@@ -14,8 +15,12 @@ public:
     void frame();
 
 private:
-    enum class Screen { Menu, Lan, Table };
+    enum class Screen { Menu, Lan, Table, QuintoMenu, QuintoOnline, QuintoTable };
     void menu();
+    void quintoMenu();
+    void quintoTable();
+    void quintoControls(const quinto::View& view);
+    void beginQuinto(Mode mode);
     void lobby();
     void table();
     void scoreboard();
@@ -45,6 +50,7 @@ private:
 
     Screen screen = Screen::Menu;
     std::unique_ptr<Session> session;
+    std::unique_ptr<quinto::Session> quintoSession;
     RenderTexture2D canvas{};
     Font regular{};
     Font chatFont{};
