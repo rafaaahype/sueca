@@ -7,7 +7,7 @@ HEADERS := $(wildcard src/*/*.h)
 ASSETS := $(wildcard assets/cards/* assets/fonts/*)
 ifeq ($(OS),Windows_NT)
 EXE := .exe
-NETLIB := -lws2_32
+NETLIB := -lws2_32 -liphlpapi
 endif
 
 .PHONY: all test

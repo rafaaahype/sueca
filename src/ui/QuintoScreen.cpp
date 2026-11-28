@@ -49,6 +49,7 @@ std::string prompt(const quinto::View& v) {
 
 void App::beginQuinto(Mode mode) {
     quintoSession = std::make_unique<quinto::Session>(mode, name, ip);
+    prepareInvite(mode);
     screen = Screen::QuintoTable;
     focus = 0;
     cut = 20;
@@ -78,7 +79,7 @@ void App::quintoMenu() {
         if (button({82,287,494,54}, "Criar mesa online", true)) beginQuinto(Mode::Host);
         field({82,405,494,52}, "IPv4 do anfitrião", ip, 2);
         if (button({82,471,494,54}, "Entrar na mesa", false, !ip.empty())) beginQuinto(Mode::Client);
-        text("Porta TCP 45322", 82, 542, 17, Muted);
+        text("Porta TCP automática · " + std::to_string(quinto::Port), 82, 542, 17, Muted);
         if (button({82,602,150,45}, "Voltar")) {
             screen = Screen::QuintoMenu;
             focus = 0;
@@ -137,14 +138,18 @@ void App::quintoTable() {
         return;
     }
     if (session.failed() || v.phase == quinto::Phase::Lobby) {
-        text(session.status().empty() ? "Compartilhe seu IPv4 com os convidados." : session.status(), 331, 172, 22, Muted);
+        if (hosting && !session.failed()) {
+            invitePanel(331, 150, 568, quinto::Port);
+        } else {
+            text(session.status(), 331, 172, 22, Muted, false, 568);
+        }
         for (int seat = 0; seat < quinto::Seats; ++seat) {
-            const int y = 230 + seat * 56;
+            const int y = 302 + seat * 56;
             DrawRectangle(331, y, 568, 43, Panel);
             text(names[seat].empty() ? "Lugar disponível" : names[seat], 352, y + 10, 19, Ivory, false, 522);
         }
-        if (button({331,540,568,53}, "Iniciar mesa", true, session.canStart())) session.start();
-        text("Lugares livres são preenchidos por bots.", 331, 613, 18, Muted);
+        if (button({331,594,568,53}, "Iniciar mesa", true, session.canStart())) session.start();
+        text("Lugares livres são preenchidos por bots.", 331, 667, 18, Muted);
         return;
     }
 

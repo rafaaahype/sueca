@@ -161,6 +161,16 @@ void App::field(Rectangle area, const char* label, std::string& value, int id) {
     edge(area, focus == id ? Gold : Line);
     if (clicked && CheckCollisionPointRec(mouse, area)) focus = id;
     if (focus == id) {
+        if (id == 2 && IsKeyPressed(KEY_V) &&
+            (IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL) ||
+             IsKeyDown(KEY_LEFT_SUPER) || IsKeyDown(KEY_RIGHT_SUPER))) {
+            const char* clipboard = GetClipboardText();
+            const std::string address = clipboard ? clipboard : "";
+            if (!address.empty() && address.size() <= 15 &&
+                address.find_first_not_of("0123456789.") == std::string::npos) {
+                value = address;
+            }
+        }
         for (int code = GetCharPressed(); code > 0; code = GetCharPressed()) {
             if (id == 1 && ((code >= 32 && code <= 126) || (code >= 160 && code <= 255)) && value.size() < 32) {
                 int bytes = 0;
@@ -209,6 +219,7 @@ void App::back(Rectangle area, float rotation) const {
 
 void App::beginSession(Mode mode) {
     session = std::make_unique<Session>(mode, name, ip, tableSize);
+    prepareInvite(mode);
     chatDraft.clear();
     chatFocused = false;
     chatScroll = 0;
@@ -222,6 +233,40 @@ void App::beginSession(Mode mode) {
     animatedCards.fill(-1);
     trickProgress.fill(0);
     std::fill(std::begin(handLift), std::end(handLift), 0.0f);
+}
+
+void App::prepareInvite(Mode mode) {
+    hosting = mode == Mode::Host;
+    inviteAddresses = hosting ? localIpv4Addresses() : std::vector<std::string>{};
+    inviteAddress = 0;
+    inviteCopied = false;
+}
+
+void App::invitePanel(float x, float y, float width, unsigned short port) {
+    fill({x, y, width, 132}, Ink, .08f);
+    const std::string portLabel = "Porta TCP " + std::to_string(port);
+    text("Compartilhe com quem vai entrar", x + 14, y + 10, 18, Gold);
+    text(portLabel, x + width - 154, y + 10, 18, Ivory);
+
+    if (inviteAddresses.empty()) {
+        text("Nenhum IPv4 de rede encontrado", x + 14, y + 45, 19, Muted);
+    } else {
+        const auto& address = inviteAddresses[inviteAddress];
+        text("IPv4  " + address, x + 14, y + 45, 22, Ivory);
+        if (inviteAddresses.size() > 1 &&
+            button({x + width - 290, y + 36, 150, 36}, "Próximo IP")) {
+            inviteAddress = (inviteAddress + 1) % inviteAddresses.size();
+            inviteCopied = false;
+        }
+        if (button({x + width - 132, y + 36, 118, 36}, inviteCopied ? "Copiado" : "Copiar IP")) {
+            SetClipboardText(inviteAddresses[inviteAddress].c_str());
+            inviteCopied = true;
+        }
+    }
+    text("Na mesma rede ou VPN, use o IPv4 da rede compartilhada.",
+         x + 14, y + 82, 16, Muted, false, width - 28);
+    text("Internet: use o IPv4 público e encaminhe a porta TCP.",
+         x + 14, y + 104, 16, Muted, false, width - 28);
 }
 
 void App::leave() {
@@ -270,28 +315,30 @@ void App::menu() {
         field({78,454,511,53}, "IPv4 do anfitrião", ip, 2);
         if (button({78,523,511,55}, "Entrar na mesa", false, !ip.empty())) beginSession(Mode::Client);
         if (button({78,598,150,45}, "Voltar")) leave();
-        text("Porta TCP 45321", 78, 667, 16, Muted);
+        text("Porta TCP automática · " + std::to_string(Port), 78, 667, 16, Muted);
     }
 }
 
 void App::lobby() {
     const View& v = session->state();
-    fill({330,127,620,546}, Panel, .06f);
-    edge({330,127,620,546}, Line, .06f);
-    text("Mesa LAN · " + std::to_string(v.rules.seats()) + " lugares", 372, 165, 46, Ivory, true);
-    const std::string status = session->status();
-    text(status.empty() ? "Passe o IPv4 da rede aos convidados." : status,
-         372, 230, 18, session->failed() ? Error : Muted, false, 540);
+    fill({330,92,620,636}, Panel, .06f);
+    edge({330,92,620,636}, Line, .06f);
+    text("Mesa LAN · " + std::to_string(v.rules.seats()) + " lugares", 372, 131, 46, Ivory, true);
+    if (hosting && !session->failed()) {
+        invitePanel(372, 210, 536, Port);
+    } else {
+        text(session->status(), 372, 210, 18, session->failed() ? Error : Muted, false, 536);
+    }
     for (int i = 0; i < v.rules.seats(); ++i) {
-        const float y = 276.0f + i * 42;
+        const float y = 360.0f + i * 42;
         fill({372,y,536,36}, Ink);
         text(std::string(teamLabel(v.rules)) + " " + std::to_string(teamOf(i) + 1), 390, y + 8, 16, Gold);
         const auto label = v.names[i].empty() ? "Lugar disponível" : v.names[i];
         text(label, 490, y + 7, 18, v.names[i].empty() ? Muted : Ivory, false, 370);
     }
-    if (button({372,550,255,48}, "Iniciar mesa", true, session->canStart())) session->start();
-    if (button({643,550,265,48}, "Voltar ao menu")) { leave(); return; }
-    text("Lugares livres são preenchidos por bots ao iniciar.", 372, 620, 16, Muted);
+    if (button({372,620,255,48}, "Iniciar mesa", true, session->canStart())) session->start();
+    if (button({643,620,265,48}, "Voltar ao menu")) { leave(); return; }
+    text("Lugares livres são preenchidos por bots ao iniciar.", 372, 688, 16, Muted);
 }
 
 void App::opponents() {

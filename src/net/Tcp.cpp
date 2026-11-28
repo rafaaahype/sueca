@@ -1,14 +1,19 @@
 #include "Tcp.h"
 
+#include <algorithm>
+#include <memory>
 #include <utility>
 
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <iphlpapi.h>
 #else
 #include <arpa/inet.h>
 #include <cerrno>
 #include <fcntl.h>
+#include <ifaddrs.h>
+#include <net/if.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -79,6 +84,52 @@ void shutdownNetwork() {
 #ifdef _WIN32
     WSACleanup();
 #endif
+}
+
+std::vector<std::string> localIpv4Addresses() {
+    std::vector<std::string> addresses;
+    const auto add = [&](const sockaddr_in& address) {
+        const auto ip = ntohl(address.sin_addr.s_addr);
+        if (ip == 0 || (ip >> 24) == 127) return;
+        char buffer[INET_ADDRSTRLEN]{};
+        if (inet_ntop(AF_INET, &address.sin_addr, buffer, sizeof(buffer)))
+            addresses.emplace_back(buffer);
+    };
+#ifdef _WIN32
+    constexpr ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    ULONG size = 15000;
+    std::unique_ptr<unsigned char[]> buffer;
+    ULONG result;
+    do {
+        buffer = std::make_unique<unsigned char[]>(size);
+        result = GetAdaptersAddresses(AF_INET, flags, nullptr,
+            reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buffer.get()), &size);
+    } while (result == ERROR_BUFFER_OVERFLOW);
+    if (result == NO_ERROR) {
+        for (auto* adapter = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buffer.get());
+             adapter; adapter = adapter->Next) {
+            if (adapter->OperStatus != IfOperStatusUp) continue;
+            for (auto* entry = adapter->FirstUnicastAddress; entry; entry = entry->Next) {
+                const auto* address = entry->Address.lpSockaddr;
+                if (address && address->sa_family == AF_INET)
+                    add(*reinterpret_cast<const sockaddr_in*>(address));
+            }
+        }
+    }
+#else
+    ifaddrs* interfaces = nullptr;
+    if (getifaddrs(&interfaces) == 0) {
+        const std::unique_ptr<ifaddrs, decltype(&freeifaddrs)> list(interfaces, freeifaddrs);
+        for (const auto* entry = list.get(); entry; entry = entry->ifa_next) {
+            if (entry->ifa_addr && entry->ifa_addr->sa_family == AF_INET &&
+                (entry->ifa_flags & IFF_UP))
+                add(*reinterpret_cast<const sockaddr_in*>(entry->ifa_addr));
+        }
+    }
+#endif
+    std::sort(addresses.begin(), addresses.end());
+    addresses.erase(std::unique(addresses.begin(), addresses.end()), addresses.end());
+    return addresses;
 }
 
 Tcp::~Tcp() { close(); }

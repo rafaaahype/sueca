@@ -9,6 +9,7 @@ namespace sueca {
 constexpr unsigned short Port = 45321;
 bool initializeNetwork();
 void shutdownNetwork();
+std::vector<std::string> localIpv4Addresses();
 
 class Tcp {
 public:

@@ -34,6 +34,8 @@ private:
     void eventBanner();
     void chatPanel();
     void beginSession(Mode mode);
+    void prepareInvite(Mode mode);
+    void invitePanel(float x, float y, float width, unsigned short port);
     void leave();
     void text(const std::string& value, float x, float y, float size, Color color,
               bool serif = false, float width = 0) const;
@@ -58,6 +60,10 @@ private:
     std::array<Texture2D, 40> cards{};
     std::string name;
     std::string ip;
+    std::vector<std::string> inviteAddresses;
+    std::size_t inviteAddress = 0;
+    bool hosting = false;
+    bool inviteCopied = false;
     std::string chatDraft;
     int chatScroll = 0;
     bool chatFocused = false;
