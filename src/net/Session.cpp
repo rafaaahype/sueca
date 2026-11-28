@@ -94,15 +94,17 @@ bool decode(std::istream& in, View& v) {
 }
 
 Session::Session(Mode selected, const std::string& name, const std::string& ip, TableSize size)
-    : mode(selected), game(std::random_device{}(), size),
-      availableBotNames(BotNames.begin(), BotNames.end()) {
+    : mode(selected), game(std::random_device{}(), size) {
+    difficulties.fill(Difficulty::Medium);
     if (mode != Mode::Client) {
-        std::shuffle(availableBotNames.begin(), availableBotNames.end(), botRandom);
+        auto shuffled = BotNames;
+        std::shuffle(shuffled.begin(), shuffled.end(), botRandom);
+        std::copy_n(shuffled.begin(), game.rules.seats(), botNames.begin());
     }
     const std::string player = validName(name) ? name : "Jogador";
     names[0] = player;
     if (mode == Mode::Offline) {
-        start();
+        publish();
     } else if (mode == Mode::Host) {
         failure = !listener.listen(Port);
         if (failure) message = "Não foi possível abrir a porta TCP 45321.";
@@ -118,6 +120,18 @@ Session::Session(Mode selected, const std::string& name, const std::string& ip, 
             message = "Conectando à mesa…";
         }
     }
+}
+
+bool Session::configurableBot(int seat) const {
+    if (failure || mode == Mode::Client || seat < 1 || seat >= game.rules.seats()) return false;
+    if (game.phase == Phase::Lobby) return !peers[seat].open() && names[seat].empty();
+    return game.phase == Phase::Result && bots[seat];
+}
+
+const std::string& Session::botName(int seat) const { return botNames[seat]; }
+
+void Session::setBotDifficulty(int seat, Difficulty difficulty) {
+    if (configurableBot(seat)) difficulties[seat] = difficulty;
 }
 
 bool Session::canStart() const {
@@ -140,8 +154,7 @@ void Session::start() {
 }
 
 void Session::addBot(int seat) {
-    names[seat] = availableBotNames.back();
-    availableBotNames.pop_back();
+    names[seat] = botNames[seat];
     bots[seat] = true;
 }
 
@@ -184,6 +197,14 @@ void Session::advanceClock() {
 
 bool Session::apply(int seat, Action action, int value) {
     if (!game.act(seat, action, value)) return false;
+    if (action == Action::Play) {
+        botPlayed[seat] = bots[seat];
+        if (game.phase == Phase::Trick) {
+            for (int caught : sevenCaughtByAce(game)) {
+                if (botPlayed[caught]) broadcastChat(caught, "Era seco");
+            }
+        }
+    }
     if (game.phase == Phase::Result && seat == 0 && mode == Mode::Offline) {
         for (int bot = 1; bot < game.rules.seats() && game.phase == Phase::Result; ++bot) {
             game.act(bot, action);
@@ -374,7 +395,7 @@ void Session::update(float elapsed) {
     } else if (bots[game.turn]) {
         if (game.phase == Phase::Cut) apply(game.turn, Action::Cut, 19);
         else if (game.phase == Phase::Trump) apply(game.turn, Action::Trump, (game.round + game.turn) % 4);
-        else if (game.phase == Phase::Play) apply(game.turn, Action::Play, botCard(game));
+        else if (game.phase == Phase::Play) apply(game.turn, Action::Play, botCard(game, difficulties[game.turn], botRandom));
     }
 }
 

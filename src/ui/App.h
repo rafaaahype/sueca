@@ -22,6 +22,8 @@ private:
     void quintoControls(const quinto::View& view);
     void beginQuinto(Mode mode);
     void lobby();
+    void botDifficultyButtons(int seat, float y);
+    void botSettings();
     void table();
     void scoreboard();
     void captured();
@@ -62,6 +64,7 @@ private:
     std::string ip;
     std::vector<std::string> inviteAddresses;
     std::size_t inviteAddress = 0;
+    bool configuringBots = false;
     bool hosting = false;
     bool inviteCopied = false;
     std::string chatDraft;

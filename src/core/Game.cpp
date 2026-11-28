@@ -57,6 +57,7 @@ void Game::prepare() {
     captured = {};
     hands = {};
     trick.clear();
+    played.clear();
     std::shuffle(deck.begin(), deck.end(), random);
     phase = Phase::Cut;
 }
@@ -129,6 +130,7 @@ bool Game::act(int seat, Action action, int value) {
 
 void Game::resolve() {
     if (phase != Phase::Trick) return;
+    played.insert(played.end(), trick.begin(), trick.end());
     const int team = teamOf(winner);
     for (Play play : trick) {
         captured[team].push_back(play.card);

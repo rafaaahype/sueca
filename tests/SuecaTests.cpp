@@ -108,6 +108,35 @@ void quips() {
     check(botQuips(game).empty(), "Empate sem provocação");
 }
 
+void suecaBotDecisions() {
+    Game game(72, TableSize::Six);
+    game.start();
+    game.act(game.turn, Action::Cut, 18);
+    game.act(game.turn, Action::Trump, 2);
+    for (int i = 0; i < game.rules.seats(); ++i)
+        check(game.act(game.turn, Action::Play, botCard(game, Difficulty::Easy)), "Bot fácil joga legalmente");
+    const auto publicTrick = game.trick;
+    game.resolve();
+    check(game.played.size() == publicTrick.size() && game.played.front().card == publicTrick.front().card,
+          "A memória registra as vazas completas em ordem");
+    const int seat = game.turn;
+    auto differentHiddenHands = game;
+    std::swap(differentHiddenHands.hands[(seat + 1) % 6], differentHiddenHands.hands[(seat + 2) % 6]);
+    for (auto difficulty : {Difficulty::Medium, Difficulty::Hard}) {
+        std::mt19937 first(79), second(79);
+        const int card = botCard(game, difficulty, first);
+        check(game.legal(seat, card) && card == botCard(differentHiddenHands, difficulty, second),
+              "Bots avaliam cartas públicas e a própria mão sem consultar mãos escondidas");
+    }
+
+    game.phase = Phase::Trick;
+    game.winner = 1;
+    game.trick = {{0, 28}, {1, 29}, {2, 8}, {3, 18}, {4, 21}, {5, 31}};
+    check(sevenCaughtByAce(game) == std::vector<int>{0, 2}, "Setes capturados pelo ás inimigo");
+    game.winner = 4;
+    check(sevenCaughtByAce(game).empty(), "Sem aviso quando a carta vencedora não é ás");
+}
+
 void sixPlayerRules() {
     Game game(42, TableSize::Six);
     game.start();
@@ -140,11 +169,17 @@ void sixPlayerRules() {
     check(game.phase == Phase::Result, "Três de seis não encerram a mesa");
     check(game.act(3, Action::End) && game.phase == Phase::Closed, "Quatro de seis encerram a mesa");
 
-    const std::array<std::string, 15> allowed{
+    const std::array<std::string, 16> allowed{
         "Giovanna", "Almir", "Luis", "Luis Felipe", "Tereza", "Biró", "Gabriel",
-        "Rafael", "Daniel", "Henrique", "Baixinha", "Rosinha", "Kevilly", "Pedro", "Vilma"
+        "Rafael", "Daniel", "Henrique", "Baixinha", "Rosinha", "Kevilly", "Pedro", "Vilma", "Dedé"
     };
     Session offline(Mode::Offline, "Jogador", "", TableSize::Six);
+    check(offline.canStart() && offline.configurableBot(1), "Modo offline abre na configuração");
+    offline.setBotDifficulty(1, Difficulty::Hard);
+    const auto selectedName = offline.botName(1);
+    offline.start();
+    check(offline.botDifficulty(1) == Difficulty::Hard && offline.state().names[1] == selectedName,
+          "Configuração do bot é mantida ao iniciar");
     check(offline.sendChat("Olá, bots!"), "Chat aceita mensagens sem conexão");
     check(offline.chat().size() == 1 && offline.chat().back().sender == "Jogador" &&
           offline.chat().back().text == "Olá, bots!", "Mensagem offline aparece no histórico local");
@@ -436,6 +471,7 @@ void quintoOnline() {
 int main(int argc, char** argv) {
     rules();
     quips();
+    suecaBotDecisions();
     sixPlayerRules();
     quintoRules();
     if (argc < 2 || std::string(argv[1]) != "--rules-only") {

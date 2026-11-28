@@ -236,6 +236,7 @@ void App::beginSession(Mode mode) {
 }
 
 void App::prepareInvite(Mode mode) {
+    configuringBots = false;
     hosting = mode == Mode::Host;
     inviteAddresses = hosting ? localIpv4Addresses() : std::vector<std::string>{};
     inviteAddress = 0;
@@ -319,26 +320,55 @@ void App::menu() {
     }
 }
 
+void App::botDifficultyButtons(int seat, float y) {
+    constexpr std::array<const char*, 3> levels{"Fácil", "Médio", "Difícil"};
+    for (std::size_t i = 0; i < levels.size(); ++i) {
+        const auto level = static_cast<Difficulty>(i);
+        if (button({647 + 86.f * i,y,81,36}, levels[i], session->botDifficulty(seat) == level))
+            session->setBotDifficulty(seat, level);
+    }
+}
+
 void App::lobby() {
     const View& v = session->state();
+    const bool offline = !hosting && session->canStart();
     fill({330,92,620,636}, Panel, .06f);
     edge({330,92,620,636}, Line, .06f);
-    text("Mesa LAN · " + std::to_string(v.rules.seats()) + " lugares", 372, 131, 46, Ivory, true);
+    text(offline ? "Configurar bots" : "Mesa LAN · " + std::to_string(v.rules.seats()) + " lugares",
+         372, 131, 46, Ivory, true);
     if (hosting && !session->failed()) {
         invitePanel(372, 210, 536, Port);
     } else {
-        text(session->status(), 372, 210, 18, session->failed() ? Error : Muted, false, 536);
+        text(offline ? "Escolha a dificuldade de cada bot." : session->status(),
+             372, 210, 18, session->failed() ? Error : Muted, false, 536);
     }
     for (int i = 0; i < v.rules.seats(); ++i) {
-        const float y = 360.0f + i * 42;
+        const float y = (offline ? 267.f : 360.f) + i * 42;
         fill({372,y,536,36}, Ink);
         text(std::string(teamLabel(v.rules)) + " " + std::to_string(teamOf(i) + 1), 390, y + 8, 16, Gold);
-        const auto label = v.names[i].empty() ? "Lugar disponível" : v.names[i];
-        text(label, 490, y + 7, 18, v.names[i].empty() ? Muted : Ivory, false, 370);
+        const bool bot = session->configurableBot(i);
+        const auto label = bot ? session->botName(i) : v.names[i].empty() ? "Lugar disponível" : v.names[i];
+        text(label, 490, y + 7, 18, v.names[i].empty() ? Muted : Ivory, false, bot ? 148 : 370);
+        if (bot) botDifficultyButtons(i, y);
     }
     if (button({372,620,255,48}, "Iniciar mesa", true, session->canStart())) session->start();
     if (button({643,620,265,48}, "Voltar ao menu")) { leave(); return; }
-    text("Lugares livres são preenchidos por bots ao iniciar.", 372, 688, 16, Muted);
+    if (hosting) text("Lugares livres são preenchidos por bots ao iniciar.", 372, 688, 16, Muted);
+}
+
+void App::botSettings() {
+    fill({330,166,620,450}, Panel, .06f);
+    edge({330,166,620,450}, Gold, .06f);
+    text("Dificuldade dos bots", 372, 198, 35, Ivory, true);
+    float y = 272;
+    for (int seat = 1; seat < session->state().rules.seats(); ++seat) {
+        if (!session->configurableBot(seat)) continue;
+        fill({372,y,536,36}, Ink);
+        text(session->botName(seat), 390, y + 7, 18, Ivory, false, 242);
+        botDifficultyButtons(seat, y);
+        y += 44;
+    }
+    if (button({372,535,536,46}, "Voltar à votação", true)) configuringBots = false;
 }
 
 void App::opponents() {
@@ -487,6 +517,10 @@ void App::captured() {
 }
 
 void App::result() {
+    if (configuringBots) {
+        botSettings();
+        return;
+    }
     const auto& v = session->state();
     const bool closed = v.phase == Phase::Closed;
     const int team = teamOf(v.seat);
@@ -511,6 +545,9 @@ void App::result() {
             text(std::to_string(continuing) + " para continuar  •  " +
                  std::to_string(ending) + "/" + std::to_string(v.rules.closingVotes()) + " para encerrar", 360, 509, 15, Muted);
         }
+        bool hasBots = false;
+        for (int seat = 1; seat < v.rules.seats(); ++seat) hasBots |= session->configurableBot(seat);
+        if (hasBots && button({360,556,484,44}, "Ajustar dificuldade dos bots")) configuringBots = true;
     }
 }
 
@@ -685,7 +722,10 @@ void App::frame() {
     const Vector2 screenMouse = GetMousePosition();
     mouse = {(screenMouse.x - x) / scale, (screenMouse.y - y) / scale};
     clicked = IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
-    if (session) session->update(elapsed);
+    if (session) {
+        session->update(elapsed);
+        if (session->state().phase != Phase::Result) configuringBots = false;
+    }
     if (quintoSession) quintoSession->update(elapsed);
 
     BeginTextureMode(canvas);

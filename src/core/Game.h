@@ -65,6 +65,7 @@ public:
     std::array<std::vector<int>, MaxSeats> hands;
     std::array<std::vector<int>, 2> captured;
     std::vector<Play> trick;
+    std::vector<Play> played;
     std::array<int, MaxSeats> votes{};
 
 private:

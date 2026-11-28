@@ -1,7 +1,7 @@
 #pragma once
 
 #include "Tcp.h"
-#include "../core/Game.h"
+#include "../ai/Bot.h"
 #include <deque>
 #include <string>
 
@@ -42,6 +42,10 @@ class Session {
 public:
     Session(Mode mode, const std::string& name, const std::string& ip = "",
             TableSize size = TableSize::Four);
+    bool configurableBot(int seat) const;
+    const std::string& botName(int seat) const;
+    Difficulty botDifficulty(int seat) const { return difficulties[seat]; }
+    void setBotDifficulty(int seat, Difficulty difficulty);
     void update(float elapsed);
     void start();
     void submit(Action action, int value = 0);
@@ -73,7 +77,9 @@ private:
     std::array<float, MaxSeats> peerWait{};
     std::array<std::string, MaxSeats> names;
     std::array<bool, MaxSeats> bots{};
-    std::vector<std::string> availableBotNames;
+    std::array<std::string, MaxSeats> botNames;
+    std::array<Difficulty, MaxSeats> difficulties;
+    std::array<bool, MaxSeats> botPlayed{};
     std::mt19937 botRandom{std::random_device{}()};
     std::deque<ChatMessage> chatHistory;
     std::string message;
