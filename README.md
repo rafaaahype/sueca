@@ -1,4 +1,4 @@
-# Sueca regional
+# Sueca Vieira
 
 Jogo de quatro lugares em duplas ou seis lugares em dois trios, com mesa em Raylib e as regras regionais descritas na skill do projeto.
 
