@@ -207,6 +207,21 @@ void lan(TableSize size) {
     Session host(Mode::Host, "Anfitrião", "", size);
     const Rules rules{size};
     check(!host.failed(), "Anfitrião abriu TCP 45321");
+    Discovery discovery;
+    check(discovery.start(false), "Busca de mesas abriu socket UDP");
+    const auto discover = [&](bool playing, int vacancies) {
+        for (int attempt = 0; attempt < 10; ++attempt) {
+            discovery.update(1.5f);
+            host.update(0);
+            discovery.update(0);
+            for (const auto& table : discovery.tables()) {
+                if (table.ip == "127.0.0.1" && table.playing == playing && table.vacancies == vacancies &&
+                    table.host == "Anfitrião" && table.seats == rules.seats()) return true;
+            }
+        }
+        return false;
+    };
+    check(discover(false, rules.seats() - 1), "Busca mostra o lobby com vagas");
     std::vector<std::unique_ptr<Session>> guests(rules.seats() - 1);
     for (int i = 0; i < rules.seats() - 1; ++i) {
         guests[i] = std::make_unique<Session>(Mode::Client, "Convidado " + std::to_string(i), "127.0.0.1");
@@ -224,6 +239,7 @@ void lan(TableSize size) {
     check(!host.sendChat("No lobby"), "Chat abre com a partida");
     host.start();
     for (int i = 0; i < 10; ++i) cycle();
+    check(discover(true, 0), "Busca mostra mesa em jogo sem vagas");
     const std::string guestText = "Olá, \"turma\"!";
     check(!host.sendChat("  ") && !host.sendChat("uma\nlinha"), "Chat rejeita mensagens inválidas");
     check(!host.sendChat(std::string(ChatMessageLimit + 1, 'a')), "Chat limita o tamanho");
@@ -242,21 +258,27 @@ void lan(TableSize size) {
         check(false, "Cliente do assento existe");
         return host;
     };
-    for (int steps = 0; steps < 2000 && host.state().phase != Phase::Result; ++steps) {
-        cycle();
-        const auto& v = host.state();
-        if (v.phase != Phase::Cut && v.phase != Phase::Trump && v.phase != Phase::Play) continue;
-        auto& active = player(v.turn);
-        const auto& clientView = active.state();
-        if (clientView.phase != v.phase || clientView.turn != v.turn ||
-            clientView.completed != v.completed || clientView.trick.size() != v.trick.size()) continue;
-        if (v.phase == Phase::Cut) active.submit(Action::Cut, 13);
-        else if (v.phase == Phase::Trump) active.submit(Action::Trump, 2);
-        else {
-            check(!clientView.legalCards.empty(), "Jogador recebe jogadas válidas");
-            active.submit(Action::Play, clientView.legalCards.front());
+    const auto playUntilResult = [&] {
+        for (int steps = 0; steps < 2000 && host.state().phase != Phase::Result; ++steps) {
+            cycle();
+            const auto& v = host.state();
+            if (v.phase != Phase::Cut && v.phase != Phase::Trump && v.phase != Phase::Play) continue;
+            if (v.turn != 0 && std::none_of(guests.begin(), guests.end(), [&](const auto& guest) {
+                return guest && !guest->failed() && guest->state().seat == v.turn;
+            })) continue;
+            auto& active = player(v.turn);
+            const auto& clientView = active.state();
+            if (clientView.phase != v.phase || clientView.turn != v.turn ||
+                clientView.completed != v.completed || clientView.trick.size() != v.trick.size()) continue;
+            if (v.phase == Phase::Cut) active.submit(Action::Cut, 13);
+            else if (v.phase == Phase::Trump) active.submit(Action::Trump, 2);
+            else {
+                check(!clientView.legalCards.empty(), "Jogador recebe jogadas válidas");
+                active.submit(Action::Play, clientView.legalCards.front());
+            }
         }
-    }
+    };
+    playUntilResult();
     for (int i = 0; i < 10; ++i) cycle();
     check(host.state().phase == Phase::Result, "Partida LAN completa");
     for (const auto& guest : guests) {
@@ -286,6 +308,36 @@ void lan(TableSize size) {
     guests[0].reset();
     for (int i = 0; i < 60; ++i) cycle();
     check(host.state().names[disconnected] != originalName && !host.state().names[disconnected].empty(), "Desconexão é coberta por um bot");
+
+    const int expelled = guests[1]->state().seat;
+    guests[1]->kick(expelled);
+    check(host.canKick(expelled) && !guests[1]->failed(), "Somente anfitrião pode expulsar");
+    host.kick(expelled);
+    for (int i = 0; i < 10; ++i) cycle();
+    check(guests[1]->failed() && guests[1]->status().find("expulsou") != std::string::npos &&
+          !host.canKick(expelled), "Expulsão avisa o convidado e devolve o assento a um bot");
+    check(discover(true, 2), "Busca anuncia os lugares que os bots passaram a ocupar");
+
+    guests[0] = std::make_unique<Session>(Mode::Client, "Reserva", "127.0.0.1");
+    for (int i = 0; i < 100; ++i) cycle();
+    check(!guests[0]->failed() && guests[0]->state().phase == Phase::Lobby &&
+          guests[0]->status().find("reservado") != std::string::npos &&
+          !guests[0]->sendChat("Ainda aguardando"), "Reserva aguarda sem acesso à partida em curso");
+    int reservedSeat = -1;
+    for (int seat = 1; seat < rules.seats(); ++seat) {
+        if (host.guestName(seat) == "Reserva (aguardando)") reservedSeat = seat;
+    }
+    check(reservedSeat > 0 && host.state().names[reservedSeat] != "Reserva", "Bot mantém o assento durante a partida");
+    check(discover(true, 1), "Lugar reservado não aparece entre as vagas");
+    playUntilResult();
+    check(host.state().phase == Phase::Result, "Bots completam a partida com reserva na fila");
+    for (int i = 0; i < 10; ++i) cycle();
+    host.submit(Action::Continue);
+    for (std::size_t i = 2; i < guests.size(); ++i) guests[i]->submit(Action::Continue);
+    for (int i = 0; i < 100; ++i) cycle();
+    check(guests[0]->state().round == 3 && guests[0]->state().seat == reservedSeat &&
+          host.state().names[reservedSeat] == "Reserva" && guests[0]->state().phase != Phase::Lobby,
+          "Reserva assume o assento no início da próxima partida");
 }
 
 void quintoRules() {

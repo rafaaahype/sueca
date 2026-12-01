@@ -8,7 +8,7 @@
 namespace sueca {
 namespace {
 
-constexpr int Protocol = 3;
+constexpr int Protocol = SuecaProtocol;
 constexpr std::array<const char*, 16> BotNames{
     "Giovanna", "Almir", "Luis", "Luis Felipe", "Tereza", "Biró", "Gabriel",
     "Rafael", "Daniel", "Henrique", "Baixinha", "Rosinha", "Kevilly", "Pedro", "Vilma", "Dedé"
@@ -108,6 +108,7 @@ Session::Session(Mode selected, const std::string& name, const std::string& ip, 
     } else if (mode == Mode::Host) {
         failure = !listener.listen(Port);
         if (failure) message = "Não foi possível abrir a porta TCP 45321.";
+        else discovery.start(true);
         publish();
     } else {
         failure = !server.connect(ip, Port);
@@ -125,7 +126,7 @@ Session::Session(Mode selected, const std::string& name, const std::string& ip, 
 bool Session::configurableBot(int seat) const {
     if (failure || mode == Mode::Client || seat < 1 || seat >= game.rules.seats()) return false;
     if (game.phase == Phase::Lobby) return !peers[seat].open() && names[seat].empty();
-    return game.phase == Phase::Result && bots[seat];
+    return game.phase == Phase::Result && bots[seat] && reservations[seat].empty();
 }
 
 const std::string& Session::botName(int seat) const { return botNames[seat]; }
@@ -144,7 +145,6 @@ bool Session::canStart() const {
 
 void Session::start() {
     if (!canStart()) return;
-    listener.close();
     for (int seat = 1; seat < game.rules.seats(); ++seat) {
         if (names[seat].empty()) addBot(seat);
     }
@@ -156,6 +156,35 @@ void Session::start() {
 void Session::addBot(int seat) {
     names[seat] = botNames[seat];
     bots[seat] = true;
+}
+
+bool Session::canKick(int seat) const {
+    return mode == Mode::Host && game.phase != Phase::Closed &&
+        seat > 0 && seat < game.rules.seats() && peers[seat].open() &&
+        ((!bots[seat] && !names[seat].empty()) || !reservations[seat].empty());
+}
+
+std::string Session::guestName(int seat) const {
+    if (!canKick(seat)) return {};
+    return reservations[seat].empty() ? names[seat] : reservations[seat] + " (aguardando)";
+}
+
+void Session::reject(Tcp& peer, const char* reason) {
+    peer.queue(reason);
+    peer.pump();
+    peer.close();
+}
+
+void Session::kick(int seat) {
+    if (!canKick(seat)) return;
+    reject(peers[seat], "K");
+    reservations[seat].clear();
+    if (game.phase == Phase::Lobby) names[seat].clear();
+    else if (!bots[seat]) {
+        game.votes[seat] = 0;
+        addBot(seat);
+    }
+    publish();
 }
 
 View Session::makeView(int seat) const {
@@ -187,7 +216,8 @@ View Session::makeView(int seat) const {
 void Session::publish() {
     view = makeView(0);
     for (int seat = 1; seat < game.rules.seats(); ++seat) {
-        if (peers[seat].open() && !names[seat].empty()) peers[seat].queue(encode(makeView(seat)));
+        if (peers[seat].open() && !bots[seat] && !names[seat].empty())
+            peers[seat].queue(encode(makeView(seat)));
     }
 }
 
@@ -197,7 +227,20 @@ void Session::advanceClock() {
 
 bool Session::apply(int seat, Action action, int value) {
     const bool forced = action == Action::Play && forcedSeven(game, seat, value);
+    const auto previousPhase = game.phase;
     if (!game.act(seat, action, value)) return false;
+    if (previousPhase == Phase::Result && game.phase != Phase::Result) {
+        for (int guest = 1; guest < game.rules.seats(); ++guest) {
+            if (reservations[guest].empty()) continue;
+            if (peers[guest].open() && game.phase == Phase::Cut) {
+                names[guest] = std::move(reservations[guest]);
+                bots[guest] = false;
+            } else if (peers[guest].open()) {
+                reject(peers[guest], "X");
+            }
+            reservations[guest].clear();
+        }
+    }
     if (action == Action::Play) {
         botForcedSeven[seat] = bots[seat] && forced;
         if (game.phase == Phase::Trick) {
@@ -259,7 +302,7 @@ void Session::broadcastChat(int seat, const std::string& text) {
         out << "C " << std::quoted(entry.sender) << ' ' << std::quoted(entry.text);
         const std::string line = out.str();
         for (int guest = 1; guest < game.rules.seats(); ++guest) {
-            if (peers[guest].open() && !names[guest].empty()) peers[guest].queue(line);
+            if (peers[guest].open() && !bots[guest] && !names[guest].empty()) peers[guest].queue(line);
         }
     }
     addChat(std::move(entry));
@@ -307,7 +350,8 @@ void Session::receive(int seat, const std::string& line) {
     std::istringstream in(line);
     char kind;
     if (!(in >> kind)) return;
-    if (names[seat].empty()) {
+    if (!reservations[seat].empty()) return;
+    if (names[seat].empty() || bots[seat]) {
         int protocol;
         std::string name;
         if (kind != 'H' || !(in >> protocol >> std::quoted(name)) || protocol != Protocol ||
@@ -315,8 +359,13 @@ void Session::receive(int seat, const std::string& line) {
             peers[seat].close();
             return;
         }
-        names[seat] = name;
-        publish();
+        if (bots[seat]) {
+            reservations[seat] = std::move(name);
+            peers[seat].queue("W");
+        } else {
+            names[seat] = std::move(name);
+            publish();
+        }
         return;
     }
     if (kind == 'C') {
@@ -348,7 +397,17 @@ void Session::update(float elapsed) {
             if (kind == 'S' && decode(in, next)) {
                 view = std::move(next);
                 receivedView = true;
+                waitingForRound = false;
                 message.clear();
+            } else if (kind == 'W' && !receivedView) {
+                waitingForRound = true;
+                message = "Lugar reservado. Aguarde o início da próxima partida.";
+            } else if (kind == 'K' || kind == 'X' || kind == 'F') {
+                failure = true;
+                server.close();
+                message = kind == 'K' ? "O anfitrião expulsou você da mesa." :
+                          kind == 'X' ? "A mesa foi encerrada." : "A mesa está sem vagas.";
+                return;
             } else if (kind == 'C') {
                 ChatMessage entry;
                 if ((in >> std::quoted(entry.sender) >> std::quoted(entry.text)) && (in >> std::ws).eof() &&
@@ -359,33 +418,45 @@ void Session::update(float elapsed) {
                 message = "Jogada recusada. Confira o naipe da vaza.";
             }
         }
-        if (!server.open() || (!receivedView && waiting >= 8)) {
+        if (!server.open() || (!receivedView && !waitingForRound && waiting >= 8)) {
             failure = true;
             server.close();
-            message = receivedView ? "O anfitrião encerrou a conexão." :
+            message = receivedView || waitingForRound ? "O anfitrião encerrou a conexão." :
                 "Mesa indisponível. Confira o IP, a rede e a porta TCP 45321.";
         }
         return;
     }
 
-    if (game.phase == Phase::Lobby) {
+    if (mode == Mode::Host) {
+        int vacancies = 0;
         for (int seat = 1; seat < game.rules.seats(); ++seat) {
-            if (peers[seat].open()) continue;
+            if (game.phase == Phase::Closed || peers[seat].open() ||
+                (!names[seat].empty() && !bots[seat])) continue;
             auto incoming = listener.accept();
-            if (!incoming.open()) break;
-            peers[seat] = std::move(incoming);
-            peerWait[seat] = 0;
+            if (incoming.open()) {
+                peers[seat] = std::move(incoming);
+                peerWait[seat] = 0;
+            } else {
+                ++vacancies;
+            }
         }
+        if (vacancies == 0) {
+            auto extra = listener.accept();
+            if (extra.open()) reject(extra, game.phase == Phase::Closed ? "X" : "F");
+        }
+        const LanTable table{"", names[0], game.rules.seats(), vacancies, game.phase != Phase::Lobby};
+        discovery.update(elapsed, game.phase == Phase::Closed ? nullptr : &table);
     }
     for (int seat = 1; seat < game.rules.seats(); ++seat) {
         for (const auto& line : peers[seat].pump()) {
             if (!peers[seat].open()) break;
             receive(seat, line);
         }
-        if (peers[seat].open() && names[seat].empty()) {
+        if (peers[seat].open() && reservations[seat].empty() && (names[seat].empty() || bots[seat])) {
             peerWait[seat] += elapsed;
             if (peerWait[seat] >= 5) peers[seat].close();
         }
+        if (!peers[seat].open()) reservations[seat].clear();
         if (mode == Mode::Host && !peers[seat].open() && !names[seat].empty() && !bots[seat]) {
             if (game.phase == Phase::Lobby) names[seat].clear();
             else addBot(seat);
