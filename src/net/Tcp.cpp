@@ -1,7 +1,9 @@
 #include "Tcp.h"
 
 #include <algorithm>
+#include <iomanip>
 #include <memory>
+#include <sstream>
 #include <utility>
 
 #ifdef _WIN32
@@ -130,6 +132,101 @@ std::vector<std::string> localIpv4Addresses() {
     std::sort(addresses.begin(), addresses.end());
     addresses.erase(std::unique(addresses.begin(), addresses.end()), addresses.end());
     return addresses;
+}
+
+Discovery::~Discovery() { close(); }
+
+void Discovery::close() {
+    if (handle != Invalid) closeSocket(static_cast<Socket>(handle));
+    handle = Invalid;
+    entries.clear();
+    ownAddresses.clear();
+}
+
+bool Discovery::start(bool host) {
+    close();
+    hosting = host;
+    untilQuery = 0;
+    if (!host) ownAddresses = localIpv4Addresses();
+    const Socket socket = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (socket == Bad) return false;
+    handle = static_cast<std::uintptr_t>(socket);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(host ? Port : 0);
+    const int enabled = 1;
+    if (!nonblocking(socket) ||
+        (!host && setsockopt(socket, SOL_SOCKET, SO_BROADCAST,
+                            reinterpret_cast<const char*>(&enabled), sizeof(enabled)) != 0) ||
+        ::bind(socket, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0) {
+        close();
+    }
+    return handle != Invalid;
+}
+
+void Discovery::update(float elapsed, const LanTable* table) {
+    if (handle == Invalid) return;
+    static const std::string Tag = "SUECA" + std::to_string(SuecaProtocol);
+    static const std::string Query = Tag + "?";
+    static const std::string Reply = Tag + "!";
+    const auto socket = static_cast<Socket>(handle);
+    const auto sendPacket = [&](const std::string& payload, const sockaddr_in& address) {
+        sendto(socket, payload.data(), static_cast<int>(payload.size()), SendFlags,
+               reinterpret_cast<const sockaddr*>(&address), sizeof(address));
+    };
+    if (!hosting) {
+        for (auto& entry : entries) entry.age += elapsed;
+        entries.erase(std::remove_if(entries.begin(), entries.end(),
+            [](const LanTable& entry) { return entry.age >= 6; }), entries.end());
+        untilQuery -= elapsed;
+        if (untilQuery <= 0) {
+            untilQuery = 1.5f;
+            sockaddr_in address{};
+            address.sin_family = AF_INET;
+            address.sin_port = htons(Port);
+            address.sin_addr.s_addr = htonl(INADDR_BROADCAST);
+            sendPacket(Query, address);
+            address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            sendPacket(Query, address);
+        }
+    }
+    for (int batch = 0; batch < 32; ++batch) {
+        sockaddr_in address{};
+        Length length = sizeof(address);
+        char bytes[256];
+        const auto count = recvfrom(socket, bytes, sizeof(bytes), 0,
+                                    reinterpret_cast<sockaddr*>(&address), &length);
+        if (count <= 0) break;
+        const std::string payload(bytes, static_cast<std::size_t>(count));
+        if (hosting) {
+            if (table && payload == Query) {
+                std::ostringstream reply;
+                reply << Reply << ' ' << table->seats << ' ' << table->vacancies << ' '
+                      << table->playing << ' ' << std::quoted(table->host);
+                sendPacket(reply.str(), address);
+            }
+            continue;
+        }
+        if (ntohs(address.sin_port) != Port) continue;
+        std::istringstream input(payload);
+        std::string tag;
+        LanTable entry;
+        if (!(input >> tag >> entry.seats >> entry.vacancies >> entry.playing >> std::quoted(entry.host)) ||
+            tag != Reply || !(input >> std::ws).eof() || (entry.seats != 4 && entry.seats != 6) ||
+            entry.vacancies < 0 || entry.vacancies >= entry.seats ||
+            entry.host.empty() || entry.host.size() > 48 ||
+            std::any_of(entry.host.begin(), entry.host.end(), [](unsigned char c) { return c < 32 || c == 127; }))
+            continue;
+        char ip[INET_ADDRSTRLEN]{};
+        if (!inet_ntop(AF_INET, &address.sin_addr, ip, sizeof(ip))) continue;
+        // Prefer the loopback entry for a host on this machine.
+        if (std::find(ownAddresses.begin(), ownAddresses.end(), ip) != ownAddresses.end()) continue;
+        entry.ip = ip;
+        const auto existing = std::find_if(entries.begin(), entries.end(),
+            [&](const LanTable& known) { return known.ip == entry.ip; });
+        if (existing != entries.end()) *existing = std::move(entry);
+        else if (entries.size() < 128) entries.push_back(std::move(entry));
+    }
 }
 
 Tcp::~Tcp() { close(); }

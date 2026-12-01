@@ -17,6 +17,8 @@ public:
 private:
     enum class Screen { Menu, Lan, Table, QuintoMenu, QuintoOnline, QuintoTable };
     void menu();
+    void lanTables();
+    void manageGuests();
     void quintoMenu();
     void quintoTable();
     void quintoControls(const quinto::View& view);
@@ -35,7 +37,7 @@ private:
     void chooseSize(float y);
     void eventBanner();
     void chatPanel();
-    void beginSession(Mode mode);
+    void beginSession(Mode mode, const std::string& address = "");
     void prepareInvite(Mode mode);
     void invitePanel(float x, float y, float width, unsigned short port);
     void leave();
@@ -54,6 +56,9 @@ private:
 
     Screen screen = Screen::Menu;
     std::unique_ptr<Session> session;
+    Discovery discovery;
+    std::size_t lanPage = 0;
+    bool managingGuests = false;
     std::unique_ptr<quinto::Session> quintoSession;
     RenderTexture2D canvas{};
     Font regular{};

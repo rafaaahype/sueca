@@ -56,6 +56,9 @@ public:
     const std::string& status() const { return message; }
     bool failed() const { return failure; }
     bool canStart() const;
+    bool canKick(int seat) const;
+    void kick(int seat);
+    std::string guestName(int seat) const;
 
 private:
     void publish();
@@ -66,6 +69,7 @@ private:
     void chooseBotTrump(int seat);
     View makeView(int seat) const;
     void receive(int seat, const std::string& line);
+    void reject(Tcp& peer, const char* reason);
     void advanceClock();
     bool apply(int seat, Action action, int value);
 
@@ -73,10 +77,12 @@ private:
     Game game;
     View view;
     Tcp listener;
+    Discovery discovery;
     Tcp server;
     std::array<Tcp, MaxSeats> peers;
     std::array<float, MaxSeats> peerWait{};
     std::array<std::string, MaxSeats> names;
+    std::array<std::string, MaxSeats> reservations;
     std::array<bool, MaxSeats> bots{};
     std::array<std::string, MaxSeats> botNames;
     std::array<Difficulty, MaxSeats> difficulties;
@@ -87,6 +93,7 @@ private:
     float clock = 0;
     float waiting = 0;
     bool receivedView = false;
+    bool waitingForRound = false;
     bool failure = false;
 };
 

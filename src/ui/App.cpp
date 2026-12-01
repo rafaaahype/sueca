@@ -128,6 +128,7 @@ App::App() {
 App::~App() {
     session.reset();
     quintoSession.reset();
+    discovery.close();
     if (networkReady) shutdownNetwork();
     for (auto texture : cards) if (texture.id) UnloadTexture(texture);
     if (regular.texture.id != GetFontDefault().texture.id) UnloadFont(regular);
@@ -217,8 +218,10 @@ void App::back(Rectangle area, float rotation) const {
     DrawPoly({area.x, area.y}, 4, std::min(area.width, area.height) * .15f, rotation, Color{109,48,44,255});
 }
 
-void App::beginSession(Mode mode) {
-    session = std::make_unique<Session>(mode, name, ip, tableSize);
+void App::beginSession(Mode mode, const std::string& address) {
+    session = std::make_unique<Session>(mode, name, address, tableSize);
+    discovery.close();
+    managingGuests = false;
     prepareInvite(mode);
     chatDraft.clear();
     chatFocused = false;
@@ -273,6 +276,7 @@ void App::invitePanel(float x, float y, float width, unsigned short port) {
 void App::leave() {
     session.reset();
     quintoSession.reset();
+    discovery.close();
     screen = Screen::Menu;
     focus = 0;
 }
@@ -286,13 +290,15 @@ void App::chooseSize(float y) {
 void App::menu() {
     const bool lan = screen == Screen::Lan;
     DrawRectangleGradientH(0, 0, Width, Height, Ink, Color{14,48,39,255});
-    felt(1005, 403, 282, 312);
-    DrawLineEx({1005,184},{1005,621}, 1, Fade(Gold,.4f));
-    DrawLineEx({786,403},{1224,403}, 1, Fade(Gold,.4f));
-    DrawCircleLines(1005, 403, 173, Fade(Gold, .38f));
-    face(39, {847,286,172,250}, -18);
-    face(28, {1001,275,172,250}, 16);
-    face(6, {927,322,172,250}, -4);
+    if (!lan) {
+        felt(1005, 403, 282, 312);
+        DrawLineEx({1005,184},{1005,621}, 1, Fade(Gold,.4f));
+        DrawLineEx({786,403},{1224,403}, 1, Fade(Gold,.4f));
+        DrawCircleLines(1005, 403, 173, Fade(Gold, .38f));
+        face(39, {847,286,172,250}, -18);
+        face(28, {1001,275,172,250}, 16);
+        face(6, {927,322,172,250}, -4);
+    }
     DrawRectangle(73, 75, 45, 3, Gold);
     text(lan ? "Jogo em rede" : "Sueca", 72, 94, lan ? 57 : 110, Ivory, true);
     text(lan ? "Conecte-se pela rede local, Radmin ou ZeroTier." :
@@ -304,6 +310,8 @@ void App::menu() {
         if (button({78,480,511,57}, "Jogar com bots", true)) beginSession(Mode::Offline);
         if (button({78,553,511,57}, "Jogar com pessoas", false, networkReady)) {
             screen = Screen::Lan;
+            discovery.start(false);
+            lanPage = 0;
             focus = 0;
         }
         if (button({78,635,511,56}, "Quinto · 5 jogadores")) {
@@ -312,11 +320,51 @@ void App::menu() {
         }
     } else {
         chooseSize(257);
-        if (button({78,319,511,55}, "Criar mesa LAN", true)) beginSession(Mode::Host);
+        if (button({78,319,511,55}, "Criar mesa LAN", true)) {
+            beginSession(Mode::Host);
+            return;
+        }
         field({78,454,511,53}, "IPv4 do anfitrião", ip, 2);
-        if (button({78,523,511,55}, "Entrar na mesa", false, !ip.empty())) beginSession(Mode::Client);
-        if (button({78,598,150,45}, "Voltar")) leave();
+        if (button({78,523,511,55}, "Entrar pelo IP", false, !ip.empty())) {
+            beginSession(Mode::Client, ip);
+            return;
+        }
+        if (button({78,598,150,45}, "Voltar")) { leave(); return; }
         text("Porta TCP automática · " + std::to_string(Port), 78, 667, 16, Muted);
+        lanTables();
+    }
+}
+
+void App::lanTables() {
+    constexpr std::size_t PageSize = 6;
+    const auto& tables = discovery.tables();
+    fill({645,224,557,470}, Panel, .06f);
+    text("Mesas na rede local", 668, 246, 31, Ivory, true);
+    if (tables.empty()) {
+        text("Nenhuma mesa encontrada.", 668, 308, 19, Muted);
+        return;
+    }
+    const auto lastPage = (tables.size() - 1) / PageSize;
+    lanPage = std::min(lanPage, lastPage);
+    const auto first = lanPage * PageSize;
+    for (std::size_t i = first; i < std::min(first + PageSize, tables.size()); ++i) {
+        const auto& entry = tables[i];
+        const float y = 296 + 55.f * (i - first);
+        fill({666,y,515,50}, Ink);
+        text(entry.host, 678, y + 3, 18, Ivory, false, 322);
+        const auto details = std::to_string(entry.seats) + " lugares · " +
+            std::to_string(entry.vacancies) + (entry.vacancies == 1 ? " vaga · " : " vagas · ") +
+            (entry.playing ? "Em jogo" : "Lobby");
+        text(details, 678, y + 26, 15, Muted);
+        if (button({1009,y + 6,160,38}, entry.playing ? "Reservar lugar" : "Entrar",
+                   true, entry.vacancies > 0)) {
+            beginSession(Mode::Client, entry.ip);
+            return;
+        }
+    }
+    if (lastPage > 0) {
+        if (button({666,639,130,38}, "Anterior", false, lanPage > 0)) --lanPage;
+        if (button({1051,639,130,38}, "Próxima", false, lanPage < lastPage)) ++lanPage;
     }
 }
 
@@ -334,7 +382,9 @@ void App::lobby() {
     const bool offline = !hosting && session->canStart();
     fill({330,92,620,636}, Panel, .06f);
     edge({330,92,620,636}, Line, .06f);
-    text(offline ? "Configurar bots" : "Mesa LAN · " + std::to_string(v.rules.seats()) + " lugares",
+    const bool connectionStatus = session->failed() || (!offline && !hosting && !session->status().empty());
+    text(offline ? "Configurar bots" : connectionStatus ? "Mesa LAN" :
+         "Mesa LAN · " + std::to_string(v.rules.seats()) + " lugares",
          372, 131, 46, Ivory, true);
     if (hosting && !session->failed()) {
         invitePanel(372, 210, 536, Port);
@@ -342,18 +392,44 @@ void App::lobby() {
         text(offline ? "Escolha a dificuldade de cada bot." : session->status(),
              372, 210, 18, session->failed() ? Error : Muted, false, 536);
     }
+    if (connectionStatus) {
+        if (button({372,620,536,48}, "Voltar às mesas")) {
+            session.reset();
+            discovery.start(false);
+            screen = Screen::Lan;
+            focus = 0;
+        }
+        return;
+    }
     for (int i = 0; i < v.rules.seats(); ++i) {
         const float y = (offline ? 267.f : 360.f) + i * 42;
         fill({372,y,536,36}, Ink);
         text(std::string(teamLabel(v.rules)) + " " + std::to_string(teamOf(i) + 1), 390, y + 8, 16, Gold);
         const bool bot = session->configurableBot(i);
         const auto label = bot ? session->botName(i) : v.names[i].empty() ? "Lugar disponível" : v.names[i];
-        text(label, 490, y + 7, 18, v.names[i].empty() ? Muted : Ivory, false, bot ? 148 : 370);
+        const bool guest = session->canKick(i);
+        text(label, 490, y + 7, 18, v.names[i].empty() ? Muted : Ivory, false, bot || guest ? 148 : 370);
         if (bot) botDifficultyButtons(i, y);
+        if (guest && button({787,y,121,36}, "Expulsar")) session->kick(i);
     }
     if (button({372,620,255,48}, "Iniciar mesa", true, session->canStart())) session->start();
     if (button({643,620,265,48}, "Voltar ao menu")) { leave(); return; }
     if (hosting) text("Lugares livres são preenchidos por bots ao iniciar.", 372, 688, 16, Muted);
+}
+
+void App::manageGuests() {
+    fill({330,166,620,450}, Panel, .06f);
+    edge({330,166,620,450}, Gold, .06f);
+    text("Jogadores e reservas", 365, 194, 34, Ivory, true);
+    float y = 253;
+    for (int seat = 1; seat < session->state().rules.seats(); ++seat) {
+        if (!session->canKick(seat)) continue;
+        text(session->guestName(seat), 365, y + 8, 19, Ivory, false, 390);
+        if (button({778,y,136,38}, "Expulsar")) session->kick(seat);
+        y += 48;
+    }
+    if (y == 253) text("Nenhum convidado conectado.", 365, y, 19, Muted);
+    if (button({365,550,549,42}, "Voltar ao jogo")) managingGuests = false;
 }
 
 void App::botSettings() {
@@ -562,6 +638,13 @@ void App::table() {
          std::string("Trunfo: ") + Suits[v.trump], 335, 33, 21, Gold, false, 290);
     if (v.trump >= 0) face(v.trump * 10 + 9, {293,24,28,41});
     if (button({1111,27,144,44}, "Sair da mesa")) { leave(); return; }
+    if (hosting && v.phase != Phase::Closed &&
+        button({935,27,166,44}, "Gerenciar mesa")) managingGuests = !managingGuests;
+    if (managingGuests && v.phase != Phase::Closed) {
+        manageGuests();
+        return;
+    }
+    managingGuests = false;
     scoreboard();
     opponents();
     trick();
@@ -722,6 +805,7 @@ void App::frame() {
     const Vector2 screenMouse = GetMousePosition();
     mouse = {(screenMouse.x - x) / scale, (screenMouse.y - y) / scale};
     clicked = IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+    if (screen == Screen::Lan) discovery.update(elapsed);
     if (session) {
         session->update(elapsed);
         if (session->state().phase != Phase::Result) configuringBots = false;
